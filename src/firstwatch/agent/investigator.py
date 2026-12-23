@@ -20,31 +20,17 @@ from typing import Callable
 
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
-from openai import AsyncOpenAI
 from pydantic import ValidationError
 
 import firstwatch.config  # noqa: F401  (loads .env before the settings below are read)
 from firstwatch.agent.models import Diagnosis
+from firstwatch.llm import LLM
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "runs"
 
-# Free providers, all OpenAI-compatible. Pick with FW_PROVIDER; override with FW_BASE_URL/FW_MODEL.
-PROVIDERS = {
-    # local, no key, no limits; model created by infra/ollama/setup.sh (qwen3:8b, 16k context)
-    "ollama": ("http://localhost:11434/v1", "firstwatch-qwen3", None),
-    # free tier of Google AI Studio (key from aistudio.google.com, no card)
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-3-flash-preview", "GEMINI_API_KEY"),
-    # free tier of Groq (key from console.groq.com, no card)
-    "groq": ("https://api.groq.com/openai/v1", "qwen/qwen3-32b", "GROQ_API_KEY"),
-    # OpenRouter ":free" models
-    "openrouter": ("https://openrouter.ai/api/v1", "qwen/qwen3-coder:free", "OPENROUTER_API_KEY"),
-}
+# Models come from firstwatch.llm: a pool of free models (FW_PROVIDER / FW_MODELS in .env).
 PROVIDER = os.environ.get("FW_PROVIDER", "ollama")
-_base, _model, _key_env = PROVIDERS[PROVIDER]
-BASE_URL = os.environ.get("FW_BASE_URL", _base)
-MODEL = os.environ.get("FW_MODEL", _model)
-API_KEY = os.environ.get(_key_env, "") if _key_env else "ollama"
 
 MAX_TOOL_CALLS = int(os.environ.get("FW_MAX_TOOL_CALLS", "25"))
 MAX_TOKENS_TOTAL = int(os.environ.get("FW_MAX_TOKENS", "400000"))
@@ -149,10 +135,7 @@ def _assistant_msg(msg) -> dict:
 
 
 async def investigate(alert: str, on_event: Event = _noop) -> tuple[Diagnosis, RunStats]:
-    if PROVIDER != "ollama" and not API_KEY:
-        raise RuntimeError(f"FW_PROVIDER={PROVIDER} needs {_key_env}: add {_key_env}=... to {ROOT / '.env'} (free key, see README).")
-    # free tiers rate-limit (429): the client retries with exponential backoff
-    client = AsyncOpenAI(base_url=BASE_URL, api_key=API_KEY, timeout=600, max_retries=8)
+    client = LLM()  # free-model pool: switches model on quota limits or outages
     stats = RunStats()
     events: list[dict] = []
     forward = on_event
@@ -175,12 +158,11 @@ async def investigate(alert: str, on_event: Event = _noop) -> tuple[Diagnosis, R
 
             messages: list[dict] = [{"role": "system", "content": SYSTEM},
                                     {"role": "user", "content": f"ALERT: {alert}\n\nInvestigate."}]
-            on_event("start", {"alert": alert, "model": f"{PROVIDER}/{MODEL}"})
+            on_event("start", {"alert": alert, "model": client.label})
             seen_calls: set[str] = set()
 
             while True:
-                response = await client.chat.completions.create(
-                    model=MODEL, messages=messages, tools=tools, temperature=TEMPERATURE)
+                response, _ = await client.chat(messages=messages, tools=tools, temperature=TEMPERATURE)
                 stats.add_usage(response.usage)
                 msg = response.choices[0].message
                 messages.append(_assistant_msg(msg))
@@ -221,8 +203,7 @@ async def investigate(alert: str, on_event: Event = _noop) -> tuple[Diagnosis, R
                 if over:
                     on_event("budget", {"text": over})
                     messages.append({"role": "user", "content": f"{over} Stop investigating and conclude."})
-                    response = await client.chat.completions.create(
-                        model=MODEL, messages=messages, temperature=TEMPERATURE)
+                    response, _ = await client.chat(messages=messages, temperature=TEMPERATURE)
                     stats.add_usage(response.usage)
                     messages.append({"role": "assistant", "content": _clean(response.choices[0].message.content)})
                     break
@@ -235,19 +216,18 @@ async def investigate(alert: str, on_event: Event = _noop) -> tuple[Diagnosis, R
     run_id = time.strftime("%Y%m%d-%H%M%S")
     on_event("done", {"diagnosis": diagnosis.model_dump(), "run_id": run_id,
                       "stats": {**stats.__dict__, "seconds": stats.seconds}})
-    _save(run_id, alert, diagnosis, stats, messages, events)
+    _save(run_id, alert, diagnosis, stats, messages, events, client)
     return diagnosis, stats
 
 
-async def _final_diagnosis(client: AsyncOpenAI, messages: list[dict], stats: RunStats) -> Diagnosis:
+async def _final_diagnosis(client: LLM, messages: list[dict], stats: RunStats) -> Diagnosis:
     """Ask for the Diagnosis as JSON, validate with pydantic, retry with the error up to 3 times."""
     schema = json.dumps(Diagnosis.model_json_schema())
     messages.append({"role": "user", "content": FINAL_PROMPT.format(th=CONFIDENCE_THRESHOLD, schema=schema)})
     last_err = ""
     for _ in range(3):
-        response = await client.chat.completions.create(
-            model=MODEL, messages=messages, temperature=0.0,
-            response_format={"type": "json_object"})
+        response, _ = await client.chat(messages=messages, temperature=0.0,
+                                        response_format={"type": "json_object"})
         stats.add_usage(response.usage)
         raw = response.choices[0].message.content or ""
         try:
@@ -260,11 +240,12 @@ async def _final_diagnosis(client: AsyncOpenAI, messages: list[dict], stats: Run
 
 
 def _save(run_id: str, alert: str, d: Diagnosis, s: RunStats, messages: list[dict],
-          events: list[dict]) -> Path:
+          events: list[dict], client: LLM) -> Path:
     RUNS.mkdir(exist_ok=True)
     path = RUNS / f"{run_id}.json"
     path.write_text(json.dumps({
-        "id": run_id, "alert": alert, "provider": PROVIDER, "model": MODEL,
+        "id": run_id, "alert": alert, "provider": client.label.split("/")[0], "model": client.label,
+        "models_used": client.used,
         "started_at": s.started, "diagnosis": d.model_dump(),
         "stats": {**s.__dict__, "seconds": s.seconds}, "events": events, "transcript": messages,
     }, indent=2, default=str))

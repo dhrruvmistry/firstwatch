@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 import httpx
-from openai import AsyncOpenAI
+from firstwatch.llm import LLM
 
 from firstwatch.agent import investigator as inv
 from firstwatch.config import ROOT
@@ -236,7 +236,7 @@ def _attempt_feedback(a: Attempt, n: int) -> str:
 
 
 async def _write_patch(fix: Fix, diag: dict, on_event: Event) -> Attempt | None:
-    client = AsyncOpenAI(base_url=inv.BASE_URL, api_key=inv.API_KEY, timeout=600, max_retries=8)
+    client = LLM()
     if fix.plan == "code_fix":
         sb = sandbox.SANDBOXES[fix.service]
         kind = KIND_CODE.format(service=fix.service, language=sb.language, hint=sb.test_hint)
@@ -252,7 +252,7 @@ async def _write_patch(fix: Fix, diag: dict, on_event: Event) -> Attempt | None:
     attempts = 0
     reads = 0
     while attempts < MAX_ATTEMPTS and reads < 25:
-        resp = await client.chat.completions.create(model=inv.MODEL, messages=messages, tools=specs, temperature=0.2)
+        resp, _ = await client.chat(messages=messages, tools=specs, temperature=0.2)
         msg = resp.choices[0].message
         messages.append(inv._assistant_msg(msg))
         if inv._clean(msg.content):
@@ -428,14 +428,14 @@ def _confirm(fix: Fix, on_event: Event, timeout_s: int = 480) -> None:
 
 
 async def _report(fix: Fix, run: dict) -> str:
-    client = AsyncOpenAI(base_url=inv.BASE_URL, api_key=inv.API_KEY, timeout=300, max_retries=8)
+    client = LLM()
     d = run["diagnosis"]
     facts = {"alert": run["alert"], "investigation_started": time.strftime("%H:%M", time.localtime(run["started_at"])),
              "diagnosis": {k: d[k] for k in ("summary", "symptom", "root_cause_service", "category", "culprit_commit",
                                              "culprit_detail", "started_at", "confidence")},
              "fix": {"plan": fix.plan, "summary": fix.summary, "commit": fix.commit, "attempts": len(fix.attempts)},
              "recovery": fix.confirm}
-    resp = await client.chat.completions.create(model=inv.MODEL, temperature=0.2, messages=[
+    resp, _ = await client.chat(temperature=0.2, messages=[
         {"role": "system", "content": "You write short, factual incident reports for an engineering team. Plain "
                                       "markdown, no preamble. Sections: Summary (2 sentences), Impact, Timeline "
                                       "(bullets), Root cause, Resolution, Follow-ups (2-3 bullets). Use only the "

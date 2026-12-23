@@ -25,7 +25,24 @@ const TOOL_SOURCE = {
 };
 const STATUS = { supported: "Supported", ruled_out: "Ruled out", uncertain: "Uncertain" };
 
+// Static replay (GitHub Pages): no server, API responses are pre-exported JSON files.
+const STATIC = document.documentElement.dataset.static === "1";
+
+function staticPath(path) {
+  const [p, q] = path.split("?");
+  const qs = new URLSearchParams(q || "");
+  if (p === "/api/error-rate") return `data/trace/${qs.get("run") || "latest"}.json`;
+  if (p.startsWith("/api/runs/")) return `data/runs/${p.slice(10)}.json`;
+  return `data${p.slice(4)}.json`;
+}
+
 async function api(path, opts = {}) {
+  if (STATIC) {
+    if (opts.method && opts.method !== "GET") throw new Error("This is a recorded replay. Run FirstWatch locally to break and fix the shop.");
+    const r = await fetch(staticPath(path));
+    if (!r.ok) throw new Error("Not part of this replay.");
+    return r.json();
+  }
   const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.error || `Request failed (${r.status}).`);
@@ -62,6 +79,7 @@ let state = { fault_active: false, investigating: false, busy: false };
 
 async function refreshState() {
   try { state = await api("/api/state"); } catch { return state; }
+  if (STATIC) return state;
   const s = $("#shop-state"), label = $("span", s);
   if (state.busy) { label.textContent = "Changing the shop"; s.className = "shop-state busy"; }
   else if (state.fault_active) { label.textContent = `Fault injected at ${clock(state.injected_at)}`; s.className = "shop-state down"; }
@@ -115,11 +133,11 @@ window.addEventListener("resize", () => {
   resizeTimer = setTimeout(() => lastTrace?.el.isConnected && renderTrace(lastTrace.el, { ...lastTrace.opts, animate: false }), 150);
 });
 
-async function renderTrace(el, { end = null, markers = [], animate = true } = {}) {
-  const q = end ? `?minutes=30&end=${end}` : "?minutes=30";
+async function renderTrace(el, { end = null, markers = [], animate = true, run = null } = {}) {
+  const q = (end ? `?minutes=30&end=${end}` : "?minutes=30") + (run ? `&run=${run}` : "");
   const data = await api(`/api/error-rate${q}`).catch(() => ({ points: [], ok: false }));
   if (!el.isConnected) return null;
-  lastTrace = { el, opts: { end, markers } };
+  lastTrace = { el, opts: { end, markers, run } };
   const pts = data.points;
   const now = pts.length ? pts[pts.length - 1][1] : null;
   const W = Math.max(300, el.clientWidth), H = 140, padB = 18, padT = 16;
@@ -518,7 +536,7 @@ async function showRun(id, { keepScroll = false } = {}) {
   const end = Math.min(Math.max(r.started_at + r.stats.seconds + 300, fixDone + 60), Date.now() / 1000);
   const markers = [{ t: r.started_at, label: "Investigation started" }];
   if (fixDone) markers.push({ t: fixDone - (r.fix.confirm?.seconds || 0), label: "Fix deployed" });
-  renderTrace($("#trace"), { end, markers });
+  renderTrace($("#trace"), { end, markers, run: id });
   if (keepScroll) window.scrollTo(0, y);
   if (state.investigating && state.job_run === id) followJob(id);
 }
@@ -596,7 +614,7 @@ function renderFix(r, id) {
       <div class="fix-head"><h2>Proposed fix</h2><span class="fix-status s-${f.status}">${FIX_STATUS[f.status] || f.status}</span></div>
       <p class="fix-summary">${esc(f.summary || "Working on it.")}</p>
       <p class="muted">${PLAN[f.plan] || f.plan} for <b>${esc(f.service)}</b>${f.branch ? `, branch <code>${esc(f.branch)}</code>` : ""}${f.commit ? ` at <code>${esc(f.commit)}</code>` : ""}${f.attempts?.length ? `, ${f.attempts.length} sandbox attempt${f.attempts.length === 1 ? "" : "s"}` : ""}</p>
-      ${waiting ? `<div class="approve"><button class="btn primary big" type="button" data-act="approve">Approve and deploy</button>
+      ${waiting && !STATIC ? `<div class="approve"><button class="btn primary big" type="button" data-act="approve">Approve and deploy</button>
         <button class="btn quiet" type="button" data-act="reject">Reject</button>
         <span class="muted">Nothing changes in the shop until you approve.</span></div>` : ""}
       <div id="fix-live"></div>
@@ -731,50 +749,77 @@ async function showHistory() {
 
 const mark = (b) => (b ? `<span class="ok" aria-label="yes">✓</span>` : `<span class="no" aria-label="no">✗</span>`);
 
+const CATEGORY = {
+  crashed_service: "Crashed or unreachable service", bad_config: "Wrong config", bad_commit: "Bug in a recent commit",
+  memory_leak: "Memory leak", slow_query: "Slow database query",
+};
+
+function compareBar(label, agent, base, n) {
+  const w = (x) => `${Math.round((x ?? 0) * 100)}%`;
+  return `<div class="cmp">
+    <div class="cmp-label"><b>${esc(label)}</b>${n != null ? `<span>${n} failure${n === 1 ? "" : "s"}</span>` : ""}</div>
+    <div class="cmp-bars">
+      <div class="cmp-row"><span>FirstWatch</span><div class="track"><i class="agent" data-w="${w(agent)}"></i></div><em>${agent == null ? "-" : pct(agent)}</em></div>
+      <div class="cmp-row"><span>Baseline</span><div class="track"><i class="base" data-w="${w(base)}"></i></div><em>${base == null ? "-" : pct(base)}</em></div>
+    </div></div>`;
+}
+
 async function showResults() {
-  const evals = await api("/api/evals").catch(() => []);
-  if (!evals.length) {
-    view.innerHTML = emptyHtml("No scored runs yet", "Run uv run firstwatch eval. Each failure is injected, investigated and marked against the answer the agent never sees.");
+  const d = await api("/api/results").catch(() => null);
+  if (!d || !d.scored) {
+    view.innerHTML = emptyHtml("No scored runs yet", `${d?.library_size || 50} failures are ready. Run uv run firstwatch eval: each failure is injected, investigated, fixed and marked against the answer the agent never sees, next to a rule-based baseline.`);
     return;
   }
-  const latest = evals[0].rows;
-  const correct = latest.filter((r) => r.correct).length;
-  const avg = (rows, k) => rows.length ? rows.reduce((a, r) => a + (r[k] || 0), 0) / rows.length : 0;
-  const done = latest.filter((r) => !r.error);
   const C = 2 * Math.PI * 62;
+  const correct = d.rows.filter((r) => r.correct).length;
   view.innerHTML = `
     <section class="score">
-      <svg viewBox="0 0 150 150" role="img" aria-label="${correct} of ${latest.length} correct">
+      <svg viewBox="0 0 150 150" role="img" aria-label="${correct} of ${d.scored} correct">
         <circle class="track" cx="75" cy="75" r="62"/>
-        <circle class="arc" cx="75" cy="75" r="62" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C * (1 - correct / Math.max(1, latest.length))}"/>
-        <text class="big" x="75" y="80" text-anchor="middle">${correct}/${latest.length}</text>
-        <text class="of" x="75" y="100" text-anchor="middle">correct</text>
+        <circle class="arc" cx="75" cy="75" r="62" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-off="${C * (1 - (d.agent || 0))}"/>
+        <text class="big" x="75" y="80" text-anchor="middle">${pct(d.agent)}</text>
+        <text class="of" x="75" y="100" text-anchor="middle">diagnosed</text>
       </svg>
       <div>
-        <h1>${correct} of ${latest.length} failures diagnosed correctly</h1>
-        <p>A diagnosis counts as correct when it names the right service, the right culprit commit (or none, if nothing changed) and an acceptable fix.</p>
-        <div class="vitals"><span><b>${secs(avg(done, "seconds"))}</b> average time</span><span><b>${Math.round(avg(done, "tool_calls"))}</b> tool calls each</span><span><b>$0.00</b> spent</span><span><b>${latest.filter((r) => r.escalated).length}</b> handed to a human</span></div>
+        <h1>FirstWatch diagnosed ${correct} of ${d.scored} failures correctly. The baseline got ${d.rows.filter((r) => r.baseline_correct).length}.</h1>
+        <p>Each failure is injected into the running shop with a hidden answer. Correct means the right service, the right culprit commit (or none) and an acceptable fix. The baseline is a simple on-call rule: restart what is down, otherwise blame the latest commit.</p>
+        <div class="vitals">
+          <span><b>${d.fixed == null ? "-" : pct(d.fixed)}</b> fixed and recovered</span>
+          <span><b>${d.median_seconds ? secs(d.median_seconds) : "-"}</b> median time to diagnose</span>
+          <span><b>$0.00</b> spent</span>
+          <span><b>${d.escalated}</b> handed to a human</span>
+          <span><b>${d.scored}/${d.library_size}</b> failures scored</span>
+        </div>
       </div>
     </section>
-    ${evals.map((ev) => {
-      const ok = ev.rows.filter((r) => r.correct).length;
-      const d = ev.rows.filter((r) => !r.error);
-      return `<section class="eval">
-        <h2>${day(ev.at)}</h2>
-        <p class="meta">${ok}/${ev.rows.length} correct, average ${secs(avg(d, "seconds"))} and ${Math.round(avg(d, "tool_calls"))} tool calls per failure</p>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Failure</th><th>Correct</th><th>Service</th><th>Culprit</th><th>Action</th><th>Category</th><th class="num">Confidence</th><th class="num">Time</th></tr></thead>
-          <tbody>${ev.rows.map((r) => r.error
-            ? `<tr><td>${esc(r.scenario)}</td><td>${mark(false)}</td><td colspan="6" class="no">${esc(r.error)}</td></tr>`
-            : `<tr ${r.run_id ? `class="link" data-id="${esc(r.run_id)}" tabindex="0"` : ""}><td>${esc(r.scenario)}</td><td>${mark(r.correct)}</td><td>${mark(r.service)} ${esc(r.got?.service)}</td>
-               <td>${mark(r.culprit)} ${r.got?.commit ? `<code>${esc(r.got.commit)}</code>` : "none"}</td><td>${mark(r.action)} ${esc(ACTIONS[r.got?.action] || r.got?.action)}</td>
-               <td>${mark(r.category)}</td><td class="num">${confCell(r.confidence, r.escalated)}</td><td class="num">${secs(r.seconds)}</td></tr>`).join("")}
-          </tbody></table></div></section>`;
-    }).join("")}`;
+    <section class="compare">
+      <h2>By failure type</h2>
+      ${compareBar("All failures", d.agent, d.baseline, d.scored)}
+      ${d.hard.agent != null ? compareBar("Hard: decoy commits land just before the fault", d.hard.agent, d.hard.baseline, d.rows.filter((r) => r.difficulty === "hard").length) : ""}
+      ${Object.entries(d.categories).map(([c, v]) => compareBar(CATEGORY[c] || c, v.agent, v.baseline, v.n)).join("")}
+    </section>
+    <section class="eval">
+      <h2>Every failure</h2>
+      <p class="meta">Latest result for each failure. Open one to replay the investigation and the fix.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Failure</th><th>Type</th><th>FirstWatch</th><th>Baseline</th><th>Fixed</th><th>Proposed</th><th class="num">Confidence</th><th class="num">Time</th></tr></thead>
+        <tbody>${d.rows.map((r) => `
+          <tr ${r.run_id ? `class="link" data-id="${esc(r.run_id)}" tabindex="0"` : ""}>
+            <td>${esc(r.scenario)}${r.difficulty === "hard" ? ' <span class="tag uncertain">hard</span>' : ""}</td>
+            <td>${esc(CATEGORY[r.category] || r.category || "")}</td>
+            <td>${mark(r.correct)}${r.error ? ` <span class="no">${esc(r.error.slice(0, 60))}</span>` : ""}</td>
+            <td>${mark(r.baseline_correct)}</td>
+            <td>${r.fixed == null ? "-" : mark(r.fixed)}</td>
+            <td>${esc(ACTIONS[r.got?.action] || r.got?.action || "")}</td>
+            <td class="num">${r.confidence == null ? "-" : confCell(r.confidence, r.escalated)}</td>
+            <td class="num">${r.seconds ? secs(r.seconds) : "-"}</td></tr>`).join("")}
+        </tbody></table></div>
+    </section>`;
   requestAnimationFrame(() => requestAnimationFrame(() => {
     const arc = $(".score .arc");
     if (arc) arc.style.strokeDashoffset = arc.dataset.off;
   }));
+  fillBars();
   linkRows();
 }
 
@@ -794,5 +839,9 @@ async function route() {
 }
 
 window.addEventListener("hashchange", route);
+if (STATIC) {
+  document.querySelectorAll("#btn-reset, #btn-break, #btn-investigate").forEach((b) => b.remove());
+  $("#shop-state span").textContent = "Recorded replay of real incidents";
+}
 refreshState().then(route);
-setInterval(refreshState, 10000);
+if (!STATIC) setInterval(refreshState, 10000);

@@ -6,12 +6,16 @@ import asyncio
 import json
 import time
 
+import logging
+
 import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
 from firstwatch.injector import core as injector
+
+logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per API call drowns the output
 
 app = typer.Typer(help="FirstWatch: AI on-call engineer for the Astronomy Shop.", no_args_is_help=True)
 console = Console()
@@ -197,6 +201,44 @@ def validate(
             VALIDATION.write_text(json.dumps(results, indent=2))
     ok = sum(1 for i in ids if results.get(i, {}).get("visible"))
     console.print(f"[bold]{ok}/{len(ids)} scenarios produce a visible symptom[/bold]")
+
+
+@app.command()
+def export(out: str = typer.Option("site", help="Folder to write the static replay site to.")) -> None:
+    """Write a static replay of recorded incidents and results (for GitHub Pages, no server)."""
+    import shutil
+    from pathlib import Path
+    from firstwatch.dashboard import app as dash
+    from starlette.testclient import TestClient
+
+    dest = Path(out).resolve()
+    if dest.exists():
+        shutil.rmtree(dest)
+    (dest / "data" / "runs").mkdir(parents=True)
+    (dest / "data" / "trace").mkdir(parents=True)
+    shutil.copytree(dash.STATIC, dest / "static")
+    html = (dash.STATIC / "index.html").read_text()
+    html = html.replace('href="/static/', 'href="static/').replace('src="/static/', 'src="static/')
+    html = html.replace('<html lang="en">', '<html lang="en" data-static="1">')
+    (dest / "index.html").write_text(html)
+    (dest / ".nojekyll").write_text("")
+
+    client = TestClient(dash.app)
+    get = lambda path: client.get(path).json()  # noqa: E731
+    runs = get("/api/runs")
+    (dest / "data" / "runs.json").write_text(json.dumps(runs))
+    for r in runs:
+        run = get(f"/api/runs/{r['id']}")
+        (dest / "data" / "runs" / f"{r['id']}.json").write_text(json.dumps(run))
+        fix = run.get("fix") or {}
+        fix_end = fix.get("updated_at", 0) if fix.get("status") in ("recovered", "not_recovered") else 0
+        end = min(max(run["started_at"] + run["stats"]["seconds"] + 300, fix_end + 60), time.time())
+        (dest / "data" / "trace" / f"{r['id']}.json").write_text(json.dumps(get(f"/api/error-rate?minutes=30&end={end}")))
+    (dest / "data" / "trace" / "latest.json").write_text(json.dumps(get("/api/error-rate?minutes=30")))
+    (dest / "data" / "results.json").write_text(json.dumps(get("/api/results")))
+    (dest / "data" / "services.json").write_text(json.dumps(get("/api/services")))
+    (dest / "data" / "state.json").write_text(json.dumps({"fault_active": False, "investigating": False, "busy": False}))
+    console.print(f"Exported {len(runs)} incidents to {dest}. Preview: python3 -m http.server -d {out} 8080")
 
 
 @app.command("eval")

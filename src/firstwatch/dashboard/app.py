@@ -159,6 +159,49 @@ async def evals(_: Request) -> JSONResponse:
     return JSONResponse(out)
 
 
+def results_data() -> dict:
+    """Latest scored result per scenario across all eval files, with library metadata."""
+    latest: dict[str, dict] = {}
+    for p in sorted(RUNS.glob("eval-*.json"), key=lambda p: p.stat().st_mtime):
+        for r in _json_file(p):
+            if "error" in r and r["scenario"] in latest and "error" not in latest[r["scenario"]]:
+                continue  # keep an earlier real result over a later crash
+            latest[r["scenario"]] = {**r, "at": p.stat().st_mtime}
+    library = {}
+    for sid in injector.list_scenarios():
+        try:
+            sc = injector.Scenario.load(sid)
+            library[sid] = {"category": sc.category, "difficulty": sc.difficulty, "description": sc.description}
+        except Exception:
+            pass
+    rows = [{**library.get(sid, {}), **r} for sid, r in sorted(latest.items())]
+    done = [r for r in rows if "error" not in r]
+
+    def rate(rs: list[dict], key: str) -> float | None:
+        return round(sum(bool(r.get(key)) for r in rs) / len(rs), 4) if rs else None
+
+    cats: dict[str, dict] = {}
+    for cat in sorted({r.get("category") or r.get("category_expected") or "?" for r in rows}):
+        rs = [r for r in rows if (r.get("category") or r.get("category_expected")) == cat]
+        cats[cat] = {"n": len(rs), "agent": rate(rs, "correct"), "baseline": rate(rs, "baseline_correct"),
+                     "fixed": rate([r for r in rs if r.get("fixed") is not None], "fixed")}
+    secs = sorted(r["seconds"] for r in done if r.get("seconds"))
+    return {
+        "library_size": len(library), "scored": len(rows),
+        "agent": rate(rows, "correct"), "baseline": rate(rows, "baseline_correct"),
+        "fixed": rate([r for r in rows if r.get("fixed") is not None], "fixed"),
+        "escalated": sum(bool(r.get("escalated")) for r in rows),
+        "median_seconds": secs[len(secs) // 2] if secs else None,
+        "hard": {"agent": rate([r for r in rows if r.get("difficulty") == "hard"], "correct"),
+                 "baseline": rate([r for r in rows if r.get("difficulty") == "hard"], "baseline_correct")},
+        "categories": cats, "rows": rows,
+    }
+
+
+async def results(_: Request) -> JSONResponse:
+    return JSONResponse(results_data())
+
+
 # ---------- lab controls ----------
 
 async def state(_: Request) -> JSONResponse:
@@ -285,6 +328,7 @@ app = Starlette(routes=[
     Route("/api/runs/{id}", run),
     Route("/api/runs/{id}/fix/{action}", fix_action, methods=["POST"]),
     Route("/api/evals", evals),
+    Route("/api/results", results),
     Route("/api/state", state),
     Route("/api/break", break_shop, methods=["POST"]),
     Route("/api/reset", reset, methods=["POST"]),

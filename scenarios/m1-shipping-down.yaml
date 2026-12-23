@@ -1,0 +1,12 @@
+id: m1-shipping-down
+category: crashed_service
+service: shipping
+description: The shipping container is stopped, so quotes and checkout fail.
+fault:
+  type: container_stop
+  container: shipping
+ground_truth:
+  service: shipping
+  cause: Shipping service is down/unreachable (container not running).
+  culprit: none
+  fix_type: restart

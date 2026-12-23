@@ -1,0 +1,17 @@
+# FirstWatch overlay on top of the Astronomy Shop compose files.
+# - payment is always built from ./shop/src/payment so commits there are what "production" runs
+# - browser load users disabled to save RAM (HTTP users still generate steady traffic)
+services:
+  payment:
+    image: firstwatch/payment:local
+    pull_policy: build
+  load-generator:
+    environment:
+      - LOCUST_BROWSER_USER_WEIGHT=0
+  # expose monitoring backends to the host so FirstWatch's MCP tools can query them
+  jaeger:
+    ports:
+      - "16686:16686"
+  opensearch:
+    ports:
+      - "9200:9200"

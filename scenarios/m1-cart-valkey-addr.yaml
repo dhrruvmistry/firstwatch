@@ -1,0 +1,18 @@
+id: m1-cart-valkey-addr
+category: bad_config
+service: cart
+description: Cart is pointed at a Valkey host that does not exist, so cart reads and writes fail.
+fault:
+  type: env_change
+  file: .env
+  edits:
+    - find: "VALKEY_ADDR=valkey-cart:${VALKEY_PORT}"
+      replace: "VALKEY_ADDR=valkey-cart-primary:${VALKEY_PORT}"
+  message: "ops: point cart at the valkey primary endpoint"
+  author: "Lena Varga <lena@astronomy.shop>"
+  deploy: [cart]
+ground_truth:
+  service: cart
+  cause: VALKEY_ADDR changed to a non-existent host (valkey-cart-primary), cart cannot reach its store.
+  culprit: fault_commit
+  fix_type: config_fix

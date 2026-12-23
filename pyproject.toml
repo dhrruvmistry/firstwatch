@@ -1,0 +1,20 @@
+[project]
+name = "firstwatch"
+version = "0.1.0"
+description = "AI on-call engineer: diagnoses failures in a running shop and proposes tested fixes"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.24.0",
+    "httpx>=0.29.0",
+    "mcp>=2.4.0",
+    "pyyaml>=6.0.5",
+    "rich>=15.0.0",
+    "typer>=0.29.5",
+]
+
+[project.scripts]
+firstwatch = "firstwatch.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"

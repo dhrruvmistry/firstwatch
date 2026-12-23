@@ -1,0 +1,27 @@
+id: m1-payment-expiry-year
+category: bad_commit
+service: payment
+description: Payment reads card expiry year as two digits, so every valid card is rejected as expired.
+noise:
+  - file: src/frontend/README.md
+    edits:
+      - find: "# Frontend service"
+        replace: "# Frontend service\n\nSee the main README for local development."
+    message: "docs(frontend): link to local dev instructions"
+    author: "Priya Shah <priya@astronomy.shop>"
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+    - find: "      creditCardExpirationYear: year,"
+      replace: "      creditCardExpirationYear: rawYear,"
+    - find: "    const currentYear = new Date().getFullYear();"
+      replace: "    const currentYear = new Date().getFullYear();\n    // Mobile clients send YY; normalise to two digits before comparing.\n    const year = rawYear % 100;"
+  message: "payment: accept two-digit expiration years from mobile checkout"
+  author: "Sam Okafor <sam@astronomy.shop>"
+  deploy: [payment]
+ground_truth:
+  service: payment
+  cause: Expiry year truncated to two digits (year % 100), so 2039 becomes 39 and all cards look expired.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

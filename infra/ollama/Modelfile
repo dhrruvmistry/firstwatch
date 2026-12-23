@@ -1,0 +1,4 @@
+# FirstWatch's local model: Qwen3 8B with a 16k context window (Ollama's default is too small
+# for an investigation's tool results). Build with infra/ollama/setup.sh.
+FROM qwen3:8b
+PARAMETER num_ctx 16384

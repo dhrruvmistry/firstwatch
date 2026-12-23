@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import time
+
 import typer
 from rich.console import Console
-
-import asyncio
-
 from rich.panel import Panel
 from rich.table import Table
 
@@ -14,6 +15,8 @@ from firstwatch.injector import core as injector
 
 app = typer.Typer(help="FirstWatch: AI on-call engineer for the Astronomy Shop.", no_args_is_help=True)
 console = Console()
+
+DEFAULT_ALERT = "High error rate detected on the storefront (frontend 5xx above 5%)."
 
 
 @app.command()
@@ -47,27 +50,22 @@ def status() -> None:
 
 
 def _print_event(kind: str, data: dict) -> None:
-    if kind == "tool_call":
+    if kind == "start":
+        console.print(f"[dim]model: {data['model']}[/dim]")
+    elif kind == "tool_call":
         args = ", ".join(f"{k}={v!r}" for k, v in data["input"].items())
         console.print(f"[cyan]→ {data['name']}[/cyan]({args})")
     elif kind == "tool_result":
         first = data["text"].splitlines()[0][:140] if data["text"] else ""
         style = "red" if data["is_error"] else "dim"
-        console.print(f"  [{style}]{first}[/{style}]")
+        console.print(f"  [{style}]{first}[/{style}]", markup=True, highlight=False)
     elif kind == "thought":
-        console.print(f"[yellow]{data['text'].strip()}[/yellow]")
+        console.print(f"[yellow]{data['text'].strip()[:1500]}[/yellow]")
     elif kind == "budget":
         console.print(f"[magenta]{data['text']}[/magenta]")
 
 
-@app.command()
-def investigate(
-    alert: str = typer.Option("High error rate detected on the storefront (frontend 5xx above 5%).",
-                              help="Alert text that starts the investigation."),
-) -> None:
-    """Run the agent: diagnose what is broken right now."""
-    diag, stats = asyncio.run(_investigate(alert))
-
+def _print_diagnosis(diag, stats) -> None:
     colour = "red" if diag.escalate else "green"
     console.print(Panel(diag.summary, title=f"Diagnosis ({diag.category}, confidence {diag.confidence:.0%})",
                         border_style=colour))
@@ -84,13 +82,86 @@ def investigate(
                   f"[bold]{diag.culprit_commit or '-'}[/bold] {diag.culprit_detail}")
     console.print(f"Recommended action: [bold]{diag.recommended_action}[/bold]"
                   + ("  [red](escalating to a human)[/red]" if diag.escalate else ""))
-    console.print(f"[dim]{stats.tool_calls} tool calls, {stats.seconds:.0f}s, ${stats.dollars:.3f} "
-                  f"({stats.input_tokens} in / {stats.output_tokens} out / {stats.cache_read_tokens} cached)[/dim]")
+    console.print(f"[dim]{stats.tool_calls} tool calls, {stats.llm_calls} model calls, {stats.seconds:.0f}s, "
+                  f"{stats.input_tokens} in / {stats.output_tokens} out tokens, $0.00[/dim]")
 
 
-async def _investigate(alert: str):
+@app.command()
+def investigate(alert: str = typer.Option(DEFAULT_ALERT, help="Alert text that starts the investigation.")) -> None:
+    """Run the agent: diagnose what is broken right now."""
     from firstwatch.agent.investigator import investigate as run
-    return await run(alert, on_event=_print_event)
+    diag, stats = asyncio.run(run(alert, on_event=_print_event))
+    _print_diagnosis(diag, stats)
+
+
+@app.command()
+def dashboard(port: int = typer.Option(8000, help="Port to serve on."),
+              host: str = typer.Option("127.0.0.1", help="Interface to bind.")) -> None:
+    """Open the web dashboard: live investigation, history and results."""
+    import uvicorn
+    console.print(f"FirstWatch dashboard on http://{host}:{port}")
+    uvicorn.run("firstwatch.dashboard.app:app", host=host, port=port, log_level="warning")
+
+
+@app.command("eval")
+def eval_(
+    scenario_ids: list[str] = typer.Argument(None, help="Scenarios to run (default: all)."),
+    settle: int = typer.Option(120, help="Seconds to let errors build up after the fault, before alerting."),
+    alert: str = typer.Option(DEFAULT_ALERT, help="Alert text given to the agent."),
+) -> None:
+    """Score the agent: for each scenario reset, break, wait, investigate, score, reset."""
+    from firstwatch.agent.investigator import RUNS, investigate as run
+    from firstwatch.scorer import score
+
+    ids = scenario_ids or injector.list_scenarios()
+    rows = []
+    for sid in ids:
+        console.rule(f"[bold]{sid}")
+        injector.reset()
+        with console.status(f"Injecting {sid}..."):
+            injector.break_app(sid)
+        with console.status(f"Letting errors build up for {settle}s..."):
+            time.sleep(settle)
+        gt = injector.active_injection()["ground_truth"]
+        run_id: dict = {}
+
+        def on_event(kind: str, data: dict) -> None:
+            if kind == "done":
+                run_id["id"] = data["run_id"]
+            _print_event(kind, data)
+
+        try:
+            diag, stats = asyncio.run(run(alert, on_event=on_event))
+            _print_diagnosis(diag, stats)
+            sc = score(diag, gt)
+            rows.append({"scenario": sid, "run_id": run_id.get("id"), **sc.as_dict(), "confidence": diag.confidence,
+                         "tool_calls": stats.tool_calls, "seconds": round(stats.seconds),
+                         "tokens": stats.input_tokens + stats.output_tokens,
+                         "got": {"service": diag.root_cause_service, "category": diag.category,
+                                 "commit": diag.culprit_commit, "action": diag.recommended_action},
+                         "expected": gt})
+        except Exception as e:  # one failed run should not stop the batch
+            console.print(f"[red]Run failed: {e}[/red]")
+            rows.append({"scenario": sid, "correct": False, "error": str(e), "expected": gt})
+        finally:
+            with console.status("Reverting..."):
+                injector.reset()
+
+    t = Table("Scenario", "Correct", "Service", "Category", "Culprit", "Action", "Conf", "Tools", "Time")
+    yn = lambda b: "[green]✓" if b else "[red]✗"  # noqa: E731
+    for r in rows:
+        if "error" in r:
+            t.add_row(r["scenario"], yn(False), "", "", "", "", "", "", "[red]error")
+            continue
+        t.add_row(r["scenario"], yn(r["correct"]), yn(r["service"]), yn(r["category"]), yn(r["culprit"]),
+                  yn(r["action"]), f"{r['confidence']:.0%}", str(r["tool_calls"]), f"{r['seconds']}s")
+    console.print(t)
+    n = sum(r["correct"] for r in rows)
+    console.print(f"[bold]{n}/{len(rows)} correct[/bold]")
+    RUNS.mkdir(exist_ok=True)
+    out = RUNS / f"eval-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    out.write_text(json.dumps(rows, indent=2, default=str))
+    console.print(f"[dim]saved {out}[/dim]")
 
 
 if __name__ == "__main__":

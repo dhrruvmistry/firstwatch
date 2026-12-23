@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FirstWatch</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="mark" href="#/">FirstWatch</a>
+  <nav aria-label="Pages">
+    <a href="#/" data-nav="incident">Incident</a>
+    <a href="#/history" data-nav="history">History</a>
+    <a href="#/results" data-nav="results">Results</a>
+  </nav>
+  <div class="controls">
+    <span class="shop-state" id="shop-state" aria-live="polite"></span>
+    <button class="btn quiet" id="btn-reset" type="button">Restore the shop</button>
+    <button class="btn" id="btn-break" type="button">Break the shop</button>
+    <button class="btn primary" id="btn-investigate" type="button">Investigate now</button>
+  </div>
+</header>
+<main id="view" tabindex="-1"></main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

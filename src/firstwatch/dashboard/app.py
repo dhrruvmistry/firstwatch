@@ -1,0 +1,191 @@
+"""FirstWatch dashboard: a small Starlette app over the injector, agent and run files.
+
+Pages are static (dashboard/static); everything else is JSON under /api and one
+server-sent-events stream (/api/live) for the investigation in progress.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import time
+from pathlib import Path
+
+import httpx
+from sse_starlette.sse import EventSourceResponse
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from firstwatch.injector import core as injector
+
+STATIC = Path(__file__).parent / "static"
+RUNS = Path(os.environ.get("FW_RUNS_DIR", injector.ROOT / "runs"))
+PROMETHEUS = os.environ.get("FW_PROMETHEUS", "http://localhost:9090")
+
+
+class Live:
+    """The one investigation that can run at a time, fanned out to every open page."""
+
+    def __init__(self) -> None:
+        self.running = False
+        self.events: list[dict] = []
+        self.subscribers: set[asyncio.Queue] = set()
+
+    def publish(self, kind: str, data: dict) -> None:
+        ev = {"kind": kind, "t": round(time.time() - self.started, 2), **data}
+        self.events.append(ev)
+        for q in self.subscribers:
+            q.put_nowait(ev)
+
+    async def run(self, alert: str) -> None:
+        from firstwatch.agent.investigator import investigate
+        self.running, self.events, self.started = True, [], time.time()
+        try:
+            await investigate(alert, on_event=self.publish)
+        except Exception as e:  # surfaced to the page, not swallowed
+            self.publish("error", {"text": str(e)})
+        finally:
+            self.running = False
+            self.publish("end", {})
+
+
+live = Live()
+busy = asyncio.Lock()  # break/reset redeploy containers; one at a time
+
+
+def _json_file(p: Path) -> dict | list:
+    return json.loads(p.read_text())
+
+
+# ---------- runs & results ----------
+
+async def runs(_: Request) -> JSONResponse:
+    out = []
+    for p in sorted(RUNS.glob("2*.json"), reverse=True)[:100]:
+        d = _json_file(p)
+        diag = d["diagnosis"]
+        out.append({"id": p.stem, "alert": d["alert"], "model": d.get("model"),
+                    "started_at": d.get("started_at") or p.stat().st_mtime,
+                    "summary": diag["summary"], "service": diag["root_cause_service"],
+                    "confidence": diag["confidence"], "escalate": diag["escalate"],
+                    "action": diag["recommended_action"], "seconds": d["stats"]["seconds"],
+                    "tool_calls": d["stats"]["tool_calls"]})
+    return JSONResponse(out)
+
+
+async def run(request: Request) -> JSONResponse:
+    p = RUNS / f"{request.path_params['id']}.json"
+    if not p.is_file() or p.parent != RUNS:
+        return JSONResponse({"error": "No run with that id."}, status_code=404)
+    d = _json_file(p)
+    d.pop("transcript", None)
+    return JSONResponse(d)
+
+
+async def evals(_: Request) -> JSONResponse:
+    out = []
+    for p in sorted(RUNS.glob("eval-*.json"), reverse=True):
+        rows = _json_file(p)
+        out.append({"id": p.stem, "at": p.stat().st_mtime, "rows": rows})
+    return JSONResponse(out)
+
+
+# ---------- lab controls ----------
+
+async def state(_: Request) -> JSONResponse:
+    inj = injector.active_injection()
+    return JSONResponse({
+        "fault_active": bool(inj), "injected_at": inj["injected_at"] if inj else None,
+        "investigating": live.running, "busy": busy.locked(),
+        "scenarios": len(injector.list_scenarios()),
+    })
+
+
+async def break_shop(request: Request) -> JSONResponse:
+    body = await request.json() if await request.body() else {}
+    sid = body.get("scenario") or random.choice(injector.list_scenarios())
+    if busy.locked():
+        return JSONResponse({"error": "The shop is already being changed. Wait for it to finish."}, status_code=409)
+    async with busy:
+        try:
+            await asyncio.to_thread(injector.break_app, sid)
+        except Exception as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+    return JSONResponse({"ok": True})  # scenario id withheld: the page must not show the answer
+
+
+async def reset(_: Request) -> JSONResponse:
+    async with busy:
+        sid = await asyncio.to_thread(injector.reset)
+    return JSONResponse({"ok": True, "reverted": bool(sid)})
+
+
+async def investigate(request: Request) -> JSONResponse:
+    if live.running:
+        return JSONResponse({"error": "An investigation is already running."}, status_code=409)
+    body = await request.json() if await request.body() else {}
+    alert = body.get("alert") or "High error rate detected on the storefront (frontend 5xx above 5%)."
+    asyncio.create_task(live.run(alert))
+    return JSONResponse({"ok": True})
+
+
+async def live_stream(request: Request) -> EventSourceResponse:
+    q: asyncio.Queue = asyncio.Queue()
+    backlog = list(live.events) if live.running else []
+    live.subscribers.add(q)
+
+    async def gen():
+        try:
+            for ev in backlog:
+                yield {"data": json.dumps(ev, default=str)}
+            while True:
+                ev = await q.get()
+                yield {"data": json.dumps(ev, default=str)}
+        finally:
+            live.subscribers.discard(q)
+
+    return EventSourceResponse(gen(), ping=15)
+
+
+# ---------- the error-rate trace ----------
+
+async def error_rate(request: Request) -> JSONResponse:
+    """Storefront error ratio over the last N minutes, for the chart at the top of the page."""
+    minutes = min(int(request.query_params.get("minutes", "30")), 180)
+    end = min(float(request.query_params.get("end", time.time())), time.time())
+    q = ("sum(rate(traces_span_metrics_calls_total{service_name='frontend',span_kind='SPAN_KIND_SERVER',"
+         "status_code='STATUS_CODE_ERROR'}[1m])) / sum(rate(traces_span_metrics_calls_total{"
+         "service_name='frontend',span_kind='SPAN_KIND_SERVER'}[1m]))")
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            r = await c.get(f"{PROMETHEUS}/api/v1/query_range",
+                            params={"query": q, "start": end - minutes * 60, "end": end, "step": 15})
+        res = r.json()["data"]["result"]
+        pts = [[float(t), float(v) if v != "NaN" else 0.0] for t, v in (res[0]["values"] if res else [])]
+        return JSONResponse({"points": pts, "ok": True})
+    except Exception as e:
+        return JSONResponse({"points": [], "ok": False, "error": f"Prometheus unreachable: {e}"})
+
+
+async def index(_: Request) -> FileResponse:
+    return FileResponse(STATIC / "index.html")
+
+
+app = Starlette(routes=[
+    Route("/", index),
+    Route("/api/runs", runs),
+    Route("/api/runs/{id}", run),
+    Route("/api/evals", evals),
+    Route("/api/state", state),
+    Route("/api/break", break_shop, methods=["POST"]),
+    Route("/api/reset", reset, methods=["POST"]),
+    Route("/api/investigate", investigate, methods=["POST"]),
+    Route("/api/live", live_stream),
+    Route("/api/error-rate", error_rate),
+    Mount("/static", StaticFiles(directory=STATIC), name="static"),
+])

@@ -61,7 +61,7 @@ GEMINI_API_KEY=your-free-key
 | `FW_PROVIDER` | Default model | Key (free, no card) |
 |---|---|---|
 | `ollama` (default) | `firstwatch-qwen3` | none, runs locally |
-| `gemini` | `gemini-2.5-flash` | `GEMINI_API_KEY` from aistudio.google.com |
+| `gemini` | `gemini-3-flash-preview` | `GEMINI_API_KEY` from aistudio.google.com |
 | `groq` | `qwen/qwen3-32b` | `GROQ_API_KEY` from console.groq.com |
 | `openrouter` | `qwen/qwen3-coder:free` | `OPENROUTER_API_KEY` from openrouter.ai |
 

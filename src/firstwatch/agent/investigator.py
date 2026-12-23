@@ -34,7 +34,7 @@ PROVIDERS = {
     # local, no key, no limits; model created by infra/ollama/setup.sh (qwen3:8b, 16k context)
     "ollama": ("http://localhost:11434/v1", "firstwatch-qwen3", None),
     # free tier of Google AI Studio (key from aistudio.google.com, no card)
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.5-flash", "GEMINI_API_KEY"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-3-flash-preview", "GEMINI_API_KEY"),
     # free tier of Groq (key from console.groq.com, no card)
     "groq": ("https://api.groq.com/openai/v1", "qwen/qwen3-32b", "GROQ_API_KEY"),
     # OpenRouter ":free" models

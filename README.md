@@ -41,12 +41,22 @@ Requirements: Docker (OrbStack or Docker Desktop), [uv](https://docs.astral.sh/u
 git clone https://github.com/open-telemetry/opentelemetry-demo shop   # the shop under test
 (cd shop && git init -q 2>/dev/null; git add -A && git commit -qm "Initial import")  # if not already a repo
 uv sync
-infra/ollama/setup.sh        # pulls qwen3:8b and creates firstwatch-qwen3 (16k context)
+# model: add a free key to .env (see below), or run infra/ollama/setup.sh for the offline local model
+uv run firstwatch check      # confirms the model works
 infra/shop.sh up             # starts the shop + monitoring (first build takes a while)
 uv run firstwatch eval       # runs and scores all scenarios
 ```
 
 ### Choosing the model
+
+Settings live in a git-ignored `.env` file in the project root, for example:
+
+```bash
+FW_PROVIDER=gemini
+GEMINI_API_KEY=your-free-key
+```
+
+`uv run firstwatch check` confirms the key works and that the model can call tools.
 
 | `FW_PROVIDER` | Default model | Key (free, no card) |
 |---|---|---|

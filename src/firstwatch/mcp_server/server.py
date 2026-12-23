@@ -14,6 +14,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import logging
+
 import httpx
 from mcp.server.mcpserver import MCPServer
 
@@ -28,6 +30,7 @@ OPENSEARCH = os.environ.get("FW_OPENSEARCH", "http://localhost:9200")
 CALLS = "traces_span_metrics_calls_total"
 DURATION = "traces_span_metrics_duration_milliseconds_bucket"
 
+logging.getLogger("httpx").setLevel(logging.WARNING)  # one INFO line per query drowns the CLI
 server = MCPServer("firstwatch")
 http = httpx.Client(timeout=20)
 

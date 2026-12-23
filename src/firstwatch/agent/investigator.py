@@ -23,6 +23,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from openai import AsyncOpenAI
 from pydantic import ValidationError
 
+import firstwatch.config  # noqa: F401  (loads .env before the settings below are read)
 from firstwatch.agent.models import Diagnosis
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -147,8 +148,9 @@ def _assistant_msg(msg) -> dict:
 
 async def investigate(alert: str, on_event: Event = _noop) -> tuple[Diagnosis, RunStats]:
     if PROVIDER != "ollama" and not API_KEY:
-        raise RuntimeError(f"FW_PROVIDER={PROVIDER} needs {_key_env} set (free key, see README).")
-    client = AsyncOpenAI(base_url=BASE_URL, api_key=API_KEY, timeout=600)
+        raise RuntimeError(f"FW_PROVIDER={PROVIDER} needs {_key_env}: add {_key_env}=... to {ROOT / '.env'} (free key, see README).")
+    # free tiers rate-limit (429): the client retries with exponential backoff
+    client = AsyncOpenAI(base_url=BASE_URL, api_key=API_KEY, timeout=600, max_retries=8)
     stats = RunStats()
     events: list[dict] = []
     forward = on_event

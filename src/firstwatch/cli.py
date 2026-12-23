@@ -95,6 +95,39 @@ def investigate(alert: str = typer.Option(DEFAULT_ALERT, help="Alert text that s
 
 
 @app.command()
+def check() -> None:
+    """Check the model provider works: key present, model reachable, tool calling OK."""
+    from openai import OpenAI
+    from firstwatch.agent import investigator as inv
+    console.print(f"provider [bold]{inv.PROVIDER}[/bold], model [bold]{inv.MODEL}[/bold], {inv.BASE_URL}")
+    if inv.PROVIDER != "ollama" and not inv.API_KEY:
+        console.print(f"[red]No API key.[/red] Add {inv._key_env}=... to {inv.ROOT / '.env'}")
+        raise typer.Exit(1)
+    client = OpenAI(base_url=inv.BASE_URL, api_key=inv.API_KEY, timeout=120)
+    try:
+        names = sorted(m.id for m in client.models.list())
+        flash = [n for n in names if "flash" in n or "qwen" in n or "llama" in n][:12]
+        console.print(f"[dim]{len(names)} models available, e.g. {', '.join(flash) or ', '.join(names[:8])}[/dim]")
+    except Exception as e:  # listing is optional on some providers
+        console.print(f"[dim]could not list models: {e}[/dim]")
+    tool = {"type": "function", "function": {"name": "service_health", "description": "Error rate per service",
+                                             "parameters": {"type": "object", "properties": {}}}}
+    t = time.time()
+    try:
+        r = client.chat.completions.create(model=inv.MODEL, tools=[tool], messages=[
+            {"role": "user", "content": "An alert fired. Call the tool to check service health."}])
+    except Exception as e:
+        console.print(f"[red]Model call failed:[/red] {e}")
+        raise typer.Exit(1)
+    calls = r.choices[0].message.tool_calls or []
+    ok = any(c.function.name == "service_health" for c in calls)
+    console.print(("[green]OK[/green]: the model called the tool" if ok else "[red]The model did not call the tool[/red]")
+                  + f" in {time.time() - t:.1f}s")
+    if not ok:
+        raise typer.Exit(1)
+
+
+@app.command()
 def dashboard(port: int = typer.Option(8000, help="Port to serve on."),
               host: str = typer.Option("127.0.0.1", help="Interface to bind.")) -> None:
     """Open the web dashboard: live investigation, history and results."""

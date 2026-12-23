@@ -140,9 +140,11 @@ def _extract_json(text: str) -> str:
 def _assistant_msg(msg) -> dict:
     d: dict = {"role": "assistant", "content": msg.content or ""}
     if msg.tool_calls:
-        d["tool_calls"] = [{"id": tc.id, "type": "function",
-                            "function": {"name": tc.function.name, "arguments": tc.function.arguments or "{}"}}
-                           for tc in msg.tool_calls]
+        # keep provider extras: Gemini 3 rejects the next turn unless each call's
+        # extra_content.google.thought_signature is sent back unchanged
+        d["tool_calls"] = [tc.model_dump(exclude_none=True) for tc in msg.tool_calls]
+        for tc in d["tool_calls"]:
+            tc["function"]["arguments"] = tc["function"].get("arguments") or "{}"
     return d
 
 

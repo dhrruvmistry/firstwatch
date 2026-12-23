@@ -1,0 +1,14 @@
+id: m3-recommendation-down
+category: crashed_service
+service: recommendation
+difficulty: normal
+description: Recommendation is stopped, so recommendations fail.
+fault:
+  type: container_stop
+  container: recommendation
+ground_truth:
+  service: recommendation
+  alt_services: []
+  cause: recommendation container is not running.
+  culprit: none
+  fix_type: restart

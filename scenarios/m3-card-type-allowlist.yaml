@@ -1,0 +1,20 @@
+id: m3-card-type-allowlist
+category: bad_commit
+service: payment
+difficulty: normal
+description: The accepted card list drops Visa, and every test card is a Visa.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    if (![''visa'', ''mastercard''].includes(cardType)) {'
+    replace: '    if (![''mastercard'', ''amex''].includes(cardType)) {'
+  message: 'payment: accept amex to match the new processor contract'
+  author: Tomás Reyes <tomas@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: The accepted card list drops Visa, and every test card is a Visa.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

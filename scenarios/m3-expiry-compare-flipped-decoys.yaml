@@ -1,0 +1,40 @@
+id: m3-expiry-compare-flipped-decoys
+category: bad_commit
+service: payment
+difficulty: hard
+description: Expiry check is inverted, so every card that has not expired is rejected. Decoy commits land just before it.
+noise:
+- file: src/checkout/main.go
+  append: '
+
+    // TODO(checkout): move retry settings to config
+
+    '
+  message: 'checkout: note follow-up for retry config'
+  author: Lena Varga <lena@astronomy.shop>
+- file: src/payment/README.md
+  append: '
+
+    ## On-call
+
+
+    Page #payments-oncall for card processor issues.
+
+    '
+  message: 'docs(payment): add on-call contact'
+  author: Sam Okafor <sam@astronomy.shop>
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    if ((currentYear * 12 + currentMonth) > (year * 12 + month)) {'
+    replace: '    if ((currentYear * 12 + currentMonth) < (year * 12 + month)) {'
+  message: 'payment: simplify expiry comparison'
+  author: Priya Shah <priya@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: Expiry check is inverted, so every card that has not expired is rejected.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

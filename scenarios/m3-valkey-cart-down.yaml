@@ -1,0 +1,15 @@
+id: m3-valkey-cart-down
+category: crashed_service
+service: valkey-cart
+difficulty: normal
+description: The cart's Valkey store is stopped, so cart reads and writes fail.
+fault:
+  type: container_stop
+  container: valkey-cart
+ground_truth:
+  service: valkey-cart
+  alt_services:
+  - cart
+  cause: valkey-cart container is not running.
+  culprit: none
+  fix_type: restart

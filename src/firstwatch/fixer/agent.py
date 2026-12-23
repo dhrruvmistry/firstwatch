@@ -112,6 +112,9 @@ def _plan(diag: dict) -> tuple[str, str]:
         return "restart", svc
     if action == "config_fix" or diag["category"] == "bad_config":
         return "config_fix", svc
+    if action == "query_or_index" or diag["category"] == "slow_query":
+        # database migrations are rolled back (revert the commit, run its down migration)
+        return ("rollback", svc) if diag.get("culprit_commit") else ("escalate", svc)
     if sandbox.has_sandbox(svc):
         return "code_fix", svc
     return ("rollback", svc) if diag.get("culprit_commit") else ("escalate", svc)
@@ -458,7 +461,14 @@ async def approve(run_id: str, on_event: Event = _noop) -> Fix:
             _git("merge", "--ff-only", "-q", fix.branch)
         except RuntimeError:
             _git("-c", "user.name=FirstWatch", "-c", "user.email=firstwatch@localhost", "merge", "--no-edit", "-q", fix.branch)
-        injector._deploy(fix.deploy)
+        downs = _down_migrations(fix)
+        for sql in downs:
+            injector._psql(sql)
+        if downs:
+            on_event("migration_rolled_back", {"count": len(downs)})
+        services = [s for s in fix.deploy if s not in _NOT_DEPLOYABLE]
+        if not downs or services != ["product-catalog"]:
+            injector._deploy(services)
     on_event("deployed", {})
     await asyncio.to_thread(_confirm, fix, on_event)
     on_event("confirmed", {"recovered": fix.confirm.get("recovered")})
@@ -469,6 +479,25 @@ async def approve(run_id: str, on_event: Event = _noop) -> Fix:
     fix.save()
     on_event("fix_done", {"fix": asdict(fix)})
     return fix
+
+
+_NOT_DEPLOYABLE = {"astronomy-db"}
+
+
+def _down_migrations(fix: Fix) -> list[str]:
+    """If the fix reverts a commit that added *.up.sql migrations, the matching down SQL to run."""
+    if fix.plan != "rollback" or not fix.commit:
+        return []
+    out = []
+    for line in _git("show", "--name-status", "--format=", fix.commit).splitlines():
+        status, _, path = line.partition("\t")
+        if status.startswith("D") and path.endswith(".up.sql"):
+            down = path.removesuffix(".up.sql") + ".down.sql"
+            try:
+                out.append(_git("show", f"{fix.commit}~1:{down}"))
+            except RuntimeError:
+                pass
+    return out
 
 
 def reject(run_id: str) -> Fix:

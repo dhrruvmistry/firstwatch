@@ -1,0 +1,14 @@
+id: m3-checkout-down
+category: crashed_service
+service: checkout
+difficulty: normal
+description: Checkout is stopped, so orders cannot be placed.
+fault:
+  type: container_stop
+  container: checkout
+ground_truth:
+  service: checkout
+  alt_services: []
+  cause: checkout container is not running.
+  culprit: none
+  fix_type: restart

@@ -1,0 +1,14 @@
+id: m3-email-down
+category: crashed_service
+service: email
+difficulty: normal
+description: Email is stopped, so order confirmations fail.
+fault:
+  type: container_stop
+  container: email
+ground_truth:
+  service: email
+  alt_services: []
+  cause: email container is not running.
+  culprit: none
+  fix_type: restart

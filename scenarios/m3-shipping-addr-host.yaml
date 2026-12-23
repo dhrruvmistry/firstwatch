@@ -1,0 +1,25 @@
+id: m3-shipping-addr-host
+category: bad_config
+service: frontend
+difficulty: normal
+description: SHIPPING_ADDR is changed to an address that does not answer, so frontend, checkout cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: SHIPPING_ADDR=http://shipping:${SHIPPING_PORT}
+    replace: SHIPPING_ADDR=http://shipping-svc:${SHIPPING_PORT}
+  message: 'ops: use service-suffixed shipping host'
+  author: Sam Okafor <sam@astronomy.shop>
+  deploy:
+  - frontend
+  - checkout
+ground_truth:
+  service: frontend
+  alt_services:
+  - checkout
+  - checkout
+  - shipping
+  cause: SHIPPING_ADDR changed from `http://shipping:${SHIPPING_PORT}` to `http://shipping-svc:${SHIPPING_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

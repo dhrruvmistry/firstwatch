@@ -1,0 +1,34 @@
+id: m3-slow-price-history
+category: slow_query
+service: product-catalog
+difficulty: normal
+description: A migration adds a price history table and reads the latest price per product without an index, so product queries
+  scan millions of rows.
+alert: 'Storefront is slow: frontend p95 latency above 2 seconds.'
+fault:
+  type: sql_migration
+  up_file: src/postgresql/migrations/003_price-history.up.sql
+  down_file: src/postgresql/migrations/003_price-history.down.sql
+  up: "CREATE TABLE catalog.price_history AS\n  SELECT p.id AS product_id, now() - make_interval(mins => g) AS changed_at,\
+    \ p.price_units + (g % 7) AS price_units\n  FROM catalog.products p, generate_series(1, 150000) g;\nALTER TABLE catalog.products\
+    \ RENAME TO products_base;\nCREATE VIEW catalog.products AS\n  SELECT b.id, b.name, b.description, b.picture, b.price_currency_code,\n\
+    \         (SELECT h.price_units FROM catalog.price_history h WHERE h.product_id = b.id\n          ORDER BY h.changed_at\
+    \ DESC LIMIT 1) AS price_units,\n         b.price_nanos, b.categories\n  FROM catalog.products_base b;\nGRANT SELECT ON\
+    \ catalog.products TO astronomy_user;\nGRANT SELECT ON catalog.price_history TO astronomy_user;\n"
+  down: 'DROP VIEW IF EXISTS catalog.products;
+
+    ALTER TABLE catalog.products_base RENAME TO products;
+
+    DROP TABLE IF EXISTS catalog.price_history;
+
+    '
+  message: 'db: read prices from price history'
+  author: Priya Shah <priya@astronomy.shop>
+ground_truth:
+  service: product-catalog
+  alt_services:
+  - astronomy-db
+  cause: A migration adds a price history table and reads the latest price per product without an index, so product queries
+    scan millions of rows.
+  culprit: fault_commit
+  fix_type: query_or_index

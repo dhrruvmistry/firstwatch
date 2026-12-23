@@ -1,0 +1,14 @@
+id: m3-ad-down
+category: crashed_service
+service: ad
+difficulty: normal
+description: Ad is stopped, so ad requests fail.
+fault:
+  type: container_stop
+  container: ad
+ground_truth:
+  service: ad
+  alt_services: []
+  cause: ad container is not running.
+  culprit: none
+  fix_type: restart

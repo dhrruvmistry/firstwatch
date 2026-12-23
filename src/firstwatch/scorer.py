@@ -16,8 +16,8 @@ ACCEPTABLE_ACTIONS = {
     "code_fix_or_rollback": {"code_fix", "rollback", "code_fix_and_restart"},
     "config_fix": {"config_fix", "rollback"},
     "restart": {"restart", "code_fix_and_restart"},
-    "query_or_index": {"query_or_index"},
-    "code_fix_and_restart": {"code_fix_and_restart", "code_fix"},
+    "query_or_index": {"query_or_index", "rollback"},
+    "code_fix_and_restart": {"code_fix_and_restart", "code_fix", "rollback"},
 }
 
 
@@ -52,7 +52,8 @@ def score(d: Diagnosis, gt: dict) -> Score:
     else:
         culprit = got_sha in ("", "none", "null")
     return Score(
-        service=_norm_service(d.root_cause_service) == _norm_service(gt["service"]),
+        service=_norm_service(d.root_cause_service) in
+        {_norm_service(x) for x in [gt["service"], *gt.get("alt_services", [])]},
         category=d.category == gt.get("category"),
         culprit=culprit,
         action=d.recommended_action in ACCEPTABLE_ACTIONS.get(gt["fix_type"], {gt["fix_type"]}),

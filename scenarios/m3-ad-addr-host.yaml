@@ -1,0 +1,22 @@
+id: m3-ad-addr-host
+category: bad_config
+service: frontend
+difficulty: normal
+description: AD_ADDR is changed to an address that does not answer, so frontend cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: AD_ADDR=ad:${AD_PORT}
+    replace: AD_ADDR=ads:${AD_PORT}
+  message: 'ops: rename ad endpoint'
+  author: Tomás Reyes <tomas@astronomy.shop>
+  deploy:
+  - frontend
+ground_truth:
+  service: frontend
+  alt_services:
+  - ad
+  cause: AD_ADDR changed from `ad:${AD_PORT}` to `ads:${AD_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

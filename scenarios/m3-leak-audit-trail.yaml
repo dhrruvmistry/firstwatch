@@ -1,0 +1,28 @@
+id: m3-leak-audit-trail
+category: memory_leak
+service: payment
+difficulty: normal
+description: An in-memory audit trail grows by several MB per charge, so payment runs out of memory.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: const LOYALTY_LEVEL = ['platinum', 'gold', 'silver', 'bronze'];
+    replace: 'const LOYALTY_LEVEL = [''platinum'', ''gold'', ''silver'', ''bronze''];
+
+
+      // Audit trail of charge requests for compliance exports.
+
+      const auditTrail = [];'
+  - find: '    const transactionId = uuidv4();'
+    replace: "    const transactionId = uuidv4();\n    auditTrail.push(JSON.stringify({ at: Date.now(), request }).padEnd(3\
+      \ * 1024 * 1024, ' '));"
+  message: 'payment: keep an audit trail of charges'
+  author: Jonas Berg <jonas@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: An in-memory audit trail grows by several MB per charge, so payment runs out of memory.
+  culprit: fault_commit
+  fix_type: code_fix_and_restart

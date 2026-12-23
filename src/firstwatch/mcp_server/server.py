@@ -387,6 +387,30 @@ def container_logs(service: str, lines: int = 50) -> str:
     return ((res.stdout or "") + (res.stderr or "")).strip()[-8000:] or "(no output)"
 
 
+# ---------------- database ----------------
+
+@server.tool()
+def db_slow_queries(limit: int = 10) -> str:
+    """The product database's slowest statements (pg_stat_statements: calls, mean and max ms)
+    and any queries running right now for more than half a second. Read-only."""
+    sql = f"""
+\\pset footer off
+\\echo 'Slowest statements by mean time:'
+SELECT calls, round(mean_exec_time::numeric, 1) AS mean_ms, round(max_exec_time::numeric, 1) AS max_ms,
+       left(regexp_replace(query, '\\s+', ' ', 'g'), 160) AS query
+FROM pg_stat_statements WHERE query NOT ILIKE '%pg_stat%' ORDER BY mean_exec_time DESC LIMIT {int(limit)};
+\\echo 'Running now for more than 0.5s:'
+SELECT round(extract(epoch FROM now() - query_start)::numeric, 1) AS seconds, state,
+       left(regexp_replace(query, '\\s+', ' ', 'g'), 160) AS query
+FROM pg_stat_activity WHERE state <> 'idle' AND query_start < now() - interval '0.5 seconds' AND pid <> pg_backend_pid();
+\\echo 'Views and tables in schema catalog:'
+SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = 'catalog' ORDER BY 1;
+"""
+    res = subprocess.run(["docker", "exec", "-i", "astronomy-db", "psql", "-U", "postgres", "-d", "astronomy_db"],
+                         input=sql, capture_output=True, text=True, timeout=30)
+    return (res.stdout + res.stderr).strip()[-6000:] or "(no output)"
+
+
 def main() -> None:
     server.run()  # stdio
 

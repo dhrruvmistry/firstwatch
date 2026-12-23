@@ -1,0 +1,43 @@
+id: m3-payment-addr-host-decoys
+category: bad_config
+service: checkout
+difficulty: hard
+description: PAYMENT_ADDR is changed to an address that does not answer, so checkout cannot reach their dependency. Decoy
+  commits land just before it.
+noise:
+- file: src/payment/logger.js
+  append: '
+
+    // Log level is controlled by LOG_LEVEL.
+
+    '
+  message: 'payment: document log level setting'
+  author: Mei Lin <mei@astronomy.shop>
+- file: src/payment/README.md
+  append: '
+
+    ## On-call
+
+
+    Page #payments-oncall for card processor issues.
+
+    '
+  message: 'docs(payment): add on-call contact'
+  author: Jonas Berg <jonas@astronomy.shop>
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: PAYMENT_ADDR=payment:${PAYMENT_PORT}
+    replace: PAYMENT_ADDR=payments:${PAYMENT_PORT}
+  message: 'ops: rename payment service endpoint'
+  author: Lena Varga <lena@astronomy.shop>
+  deploy:
+  - checkout
+ground_truth:
+  service: checkout
+  alt_services:
+  - payment
+  cause: PAYMENT_ADDR changed from `payment:${PAYMENT_PORT}` to `payments:${PAYMENT_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

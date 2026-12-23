@@ -1,0 +1,14 @@
+id: m3-currency-down
+category: crashed_service
+service: currency
+difficulty: normal
+description: Currency is stopped, so prices cannot be converted.
+fault:
+  type: container_stop
+  container: currency
+ground_truth:
+  service: currency
+  alt_services: []
+  cause: currency container is not running.
+  culprit: none
+  fix_type: restart

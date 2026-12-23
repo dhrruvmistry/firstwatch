@@ -1,0 +1,32 @@
+id: m3-quote-addr-host-decoys
+category: bad_config
+service: shipping
+difficulty: hard
+description: QUOTE_ADDR is changed to an address that does not answer, so shipping cannot reach their dependency. Decoy commits
+  land just before it.
+noise:
+- file: src/shipping/README.md
+  append: '
+
+    Quotes are cached per request.
+
+    '
+  message: 'docs(shipping): clarify quote caching'
+  author: Jonas Berg <jonas@astronomy.shop>
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: QUOTE_ADDR=http://quote:${QUOTE_PORT}
+    replace: QUOTE_ADDR=http://quotes:${QUOTE_PORT}
+  message: 'ops: align quote service name'
+  author: Mei Lin <mei@astronomy.shop>
+  deploy:
+  - shipping
+ground_truth:
+  service: shipping
+  alt_services:
+  - quote
+  cause: QUOTE_ADDR changed from `http://quote:${QUOTE_PORT}` to `http://quotes:${QUOTE_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

@@ -1,0 +1,21 @@
+id: m3-leak-timer
+category: memory_leak
+service: payment
+difficulty: normal
+description: Each charge starts an interval timer that is never cleared and holds a buffer, so memory grows until OOM.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    const transactionId = uuidv4();'
+    replace: "    const transactionId = uuidv4();\n    // Keep the processor session warm for follow-up refunds.\n    const\
+      \ session = Buffer.alloc(2 * 1024 * 1024, 1);\n    setInterval(() => session.length, 60 * 1000);"
+  message: 'payment: keep processor sessions warm'
+  author: Lena Varga <lena@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: Each charge starts an interval timer that is never cleared and holds a buffer, so memory grows until OOM.
+  culprit: fault_commit
+  fix_type: code_fix_and_restart

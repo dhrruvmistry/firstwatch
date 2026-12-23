@@ -1,0 +1,31 @@
+id: m3-cart-down-decoys
+category: crashed_service
+service: cart
+difficulty: hard
+description: Cart is stopped, so cart views and checkout fail. Decoy commits land just before it.
+noise:
+- file: src/cart/README.md
+  append: '
+
+    > Cart sessions expire after 60 minutes of inactivity.
+
+    '
+  message: 'docs(cart): document session expiry'
+  author: Priya Shah <priya@astronomy.shop>
+- file: .env
+  append: '
+
+    # Reviewed service addresses for Q1 network audit
+
+    '
+  message: 'ops: annotate .env after network audit'
+  author: Tomás Reyes <tomas@astronomy.shop>
+fault:
+  type: container_stop
+  container: cart
+ground_truth:
+  service: cart
+  alt_services: []
+  cause: cart container is not running.
+  culprit: none
+  fix_type: restart

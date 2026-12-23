@@ -1,0 +1,22 @@
+id: m3-checkout-addr-host
+category: bad_config
+service: frontend
+difficulty: normal
+description: CHECKOUT_ADDR is changed to an address that does not answer, so frontend cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: CHECKOUT_ADDR=checkout:${CHECKOUT_PORT}
+    replace: CHECKOUT_ADDR=checkout-svc:${CHECKOUT_PORT}
+  message: 'ops: use checkout-svc alias'
+  author: Sam Okafor <sam@astronomy.shop>
+  deploy:
+  - frontend
+ground_truth:
+  service: frontend
+  alt_services:
+  - checkout
+  cause: CHECKOUT_ADDR changed from `checkout:${CHECKOUT_PORT}` to `checkout-svc:${CHECKOUT_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

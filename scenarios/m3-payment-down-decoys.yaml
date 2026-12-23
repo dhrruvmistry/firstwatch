@@ -1,0 +1,34 @@
+id: m3-payment-down-decoys
+category: crashed_service
+service: payment
+difficulty: hard
+description: Payment is stopped, so every checkout fails. Decoy commits land just before it.
+noise:
+- file: src/payment/README.md
+  append: '
+
+    ## On-call
+
+
+    Page #payments-oncall for card processor issues.
+
+    '
+  message: 'docs(payment): add on-call contact'
+  author: Sam Okafor <sam@astronomy.shop>
+- file: src/frontend/README.md
+  append: '
+
+    See the main README for local development.
+
+    '
+  message: 'docs(frontend): link to local dev instructions'
+  author: Priya Shah <priya@astronomy.shop>
+fault:
+  type: container_stop
+  container: payment
+ground_truth:
+  service: payment
+  alt_services: []
+  cause: payment container is not running.
+  culprit: none
+  fix_type: restart

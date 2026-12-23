@@ -1,0 +1,20 @@
+id: m3-valid-field-renamed
+category: bad_commit
+service: payment
+difficulty: normal
+description: The validity flag is read from a field that does not exist, so every card is invalid.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    const { card_type: cardType, valid } = card.getCardDetails();'
+    replace: '    const { card_type: cardType, isValid: valid } = card.getCardDetails();'
+  message: 'payment: use descriptive names for card details'
+  author: Lena Varga <lena@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: The validity flag is read from a field that does not exist, so every card is invalid.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

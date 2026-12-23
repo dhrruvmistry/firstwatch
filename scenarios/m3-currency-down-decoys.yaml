@@ -1,0 +1,23 @@
+id: m3-currency-down-decoys
+category: crashed_service
+service: currency
+difficulty: hard
+description: Currency is stopped, so prices cannot be converted. Decoy commits land just before it.
+noise:
+- file: src/currency/README.md
+  append: '
+
+    Rates are refreshed daily at 00:00 UTC.
+
+    '
+  message: 'docs(currency): note refresh schedule'
+  author: Tomás Reyes <tomas@astronomy.shop>
+fault:
+  type: container_stop
+  container: currency
+ground_truth:
+  service: currency
+  alt_services: []
+  cause: currency container is not running.
+  culprit: none
+  fix_type: restart

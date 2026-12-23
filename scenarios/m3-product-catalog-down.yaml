@@ -1,0 +1,14 @@
+id: m3-product-catalog-down
+category: crashed_service
+service: product-catalog
+difficulty: normal
+description: Product catalog is stopped, so product pages fail.
+fault:
+  type: container_stop
+  container: product-catalog
+ground_truth:
+  service: product-catalog
+  alt_services: []
+  cause: product-catalog container is not running.
+  culprit: none
+  fix_type: restart

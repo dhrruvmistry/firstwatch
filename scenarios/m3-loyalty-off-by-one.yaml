@@ -1,0 +1,20 @@
+id: m3-loyalty-off-by-one
+category: bad_commit
+service: payment
+difficulty: normal
+description: Loyalty level lookup is off by one, so some charges crash on an undefined value.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    const loyalty_level = random(LOYALTY_LEVEL);'
+    replace: '    const loyalty_level = LOYALTY_LEVEL[Math.ceil(Math.random() * LOYALTY_LEVEL.length)].toLowerCase();'
+  message: 'payment: normalise loyalty level casing'
+  author: Priya Shah <priya@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: Loyalty level lookup is off by one, so some charges crash on an undefined value.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

@@ -1,0 +1,25 @@
+id: m3-cart-addr-port
+category: bad_config
+service: frontend
+difficulty: normal
+description: CART_ADDR is changed to an address that does not answer, so frontend, checkout cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: CART_ADDR=cart:${CART_PORT}
+    replace: CART_ADDR=cart:7071
+  message: 'ops: pin cart port'
+  author: Lena Varga <lena@astronomy.shop>
+  deploy:
+  - frontend
+  - checkout
+ground_truth:
+  service: frontend
+  alt_services:
+  - checkout
+  - checkout
+  - cart
+  cause: CART_ADDR changed from `cart:${CART_PORT}` to `cart:7071`.
+  culprit: fault_commit
+  fix_type: config_fix

@@ -1,0 +1,29 @@
+id: m3-slow-popularity-view
+category: slow_query
+service: product-catalog
+difficulty: normal
+description: A migration turns catalog.products into a view with an expensive per-row popularity score, so product queries
+  take seconds.
+alert: 'Storefront is slow: frontend p95 latency above 2 seconds.'
+fault:
+  type: sql_migration
+  up_file: src/postgresql/migrations/002_popularity-view.up.sql
+  down_file: src/postgresql/migrations/002_popularity-view.down.sql
+  up: "ALTER TABLE catalog.products RENAME TO products_base;\nCREATE VIEW catalog.products AS\n  SELECT p.*, (SELECT count(*)\
+    \ FROM generate_series(1, 2500000 + length(p.id))) AS popularity\n  FROM catalog.products_base p;\nGRANT SELECT ON catalog.products\
+    \ TO astronomy_user;\n"
+  down: 'DROP VIEW IF EXISTS catalog.products;
+
+    ALTER TABLE catalog.products_base RENAME TO products;
+
+    '
+  message: 'db: add product popularity score'
+  author: Sam Okafor <sam@astronomy.shop>
+ground_truth:
+  service: product-catalog
+  alt_services:
+  - astronomy-db
+  cause: A migration turns catalog.products into a view with an expensive per-row popularity score, so product queries take
+    seconds.
+  culprit: fault_commit
+  fix_type: query_or_index

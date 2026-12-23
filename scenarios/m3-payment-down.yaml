@@ -1,0 +1,14 @@
+id: m3-payment-down
+category: crashed_service
+service: payment
+difficulty: normal
+description: Payment is stopped, so every checkout fails.
+fault:
+  type: container_stop
+  container: payment
+ground_truth:
+  service: payment
+  alt_services: []
+  cause: payment container is not running.
+  culprit: none
+  fix_type: restart

@@ -1,0 +1,15 @@
+id: m3-astronomy-db-down
+category: crashed_service
+service: astronomy-db
+difficulty: normal
+description: The product database is stopped, so product queries fail.
+fault:
+  type: container_stop
+  container: astronomy-db
+ground_truth:
+  service: astronomy-db
+  alt_services:
+  - product-catalog
+  cause: astronomy-db container is not running.
+  culprit: none
+  fix_type: restart

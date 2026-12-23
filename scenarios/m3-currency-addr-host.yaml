@@ -1,0 +1,25 @@
+id: m3-currency-addr-host
+category: bad_config
+service: frontend
+difficulty: normal
+description: CURRENCY_ADDR is changed to an address that does not answer, so frontend, checkout cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: CURRENCY_ADDR=currency:${CURRENCY_PORT}
+    replace: CURRENCY_ADDR=currency-service:${CURRENCY_PORT}
+  message: 'ops: point to currency-service DNS name'
+  author: Priya Shah <priya@astronomy.shop>
+  deploy:
+  - frontend
+  - checkout
+ground_truth:
+  service: frontend
+  alt_services:
+  - checkout
+  - checkout
+  - currency
+  cause: CURRENCY_ADDR changed from `currency:${CURRENCY_PORT}` to `currency-service:${CURRENCY_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

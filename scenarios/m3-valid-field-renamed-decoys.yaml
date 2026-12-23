@@ -1,0 +1,30 @@
+id: m3-valid-field-renamed-decoys
+category: bad_commit
+service: payment
+difficulty: hard
+description: The validity flag is read from a field that does not exist, so every card is invalid. Decoy commits land just
+  before it.
+noise:
+- file: src/payment/logger.js
+  append: '
+
+    // Log level is controlled by LOG_LEVEL.
+
+    '
+  message: 'payment: document log level setting'
+  author: Sam Okafor <sam@astronomy.shop>
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    const { card_type: cardType, valid } = card.getCardDetails();'
+    replace: '    const { card_type: cardType, isValid: valid } = card.getCardDetails();'
+  message: 'payment: use descriptive names for card details'
+  author: Lena Varga <lena@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: The validity flag is read from a field that does not exist, so every card is invalid.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

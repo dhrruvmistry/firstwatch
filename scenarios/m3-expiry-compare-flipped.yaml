@@ -1,0 +1,20 @@
+id: m3-expiry-compare-flipped
+category: bad_commit
+service: payment
+difficulty: normal
+description: Expiry check is inverted, so every card that has not expired is rejected.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    if ((currentYear * 12 + currentMonth) > (year * 12 + month)) {'
+    replace: '    if ((currentYear * 12 + currentMonth) < (year * 12 + month)) {'
+  message: 'payment: simplify expiry comparison'
+  author: Priya Shah <priya@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: Expiry check is inverted, so every card that has not expired is rejected.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

@@ -1,0 +1,22 @@
+id: m3-postgres-host
+category: bad_config
+service: product-catalog
+difficulty: normal
+description: POSTGRES_HOST is changed to an address that does not answer, so product-catalog cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: POSTGRES_HOST=astronomy-db
+    replace: POSTGRES_HOST=astronomy-db-primary
+  message: 'ops: point catalog at the database primary'
+  author: Mei Lin <mei@astronomy.shop>
+  deploy:
+  - product-catalog
+ground_truth:
+  service: product-catalog
+  alt_services:
+  - astronomy-db
+  cause: POSTGRES_HOST changed from `astronomy-db` to `astronomy-db-primary`.
+  culprit: fault_commit
+  fix_type: config_fix

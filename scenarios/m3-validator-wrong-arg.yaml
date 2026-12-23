@@ -1,0 +1,20 @@
+id: m3-validator-wrong-arg
+category: bad_commit
+service: payment
+difficulty: normal
+description: The card validator is given the CVV instead of the card number.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    const card = cardValidator(number);'
+    replace: '    const card = cardValidator(String(cvv));'
+  message: 'payment: tidy card validation'
+  author: Jonas Berg <jonas@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: The card validator is given the CVV instead of the card number.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

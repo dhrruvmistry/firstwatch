@@ -1,0 +1,22 @@
+id: m3-recommendation-addr-host
+category: bad_config
+service: frontend
+difficulty: normal
+description: RECOMMENDATION_ADDR is changed to an address that does not answer, so frontend cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: RECOMMENDATION_ADDR=recommendation:${RECOMMENDATION_PORT}
+    replace: RECOMMENDATION_ADDR=recommendations:${RECOMMENDATION_PORT}
+  message: 'ops: rename recommendation endpoint'
+  author: Priya Shah <priya@astronomy.shop>
+  deploy:
+  - frontend
+ground_truth:
+  service: frontend
+  alt_services:
+  - recommendation
+  cause: RECOMMENDATION_ADDR changed from `recommendation:${RECOMMENDATION_PORT}` to `recommendations:${RECOMMENDATION_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

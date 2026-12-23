@@ -155,18 +155,78 @@ def _wait_healthy(max_s: int = 420, extra_s: int = 90) -> None:
     time.sleep(extra_s)
 
 
+VALIDATION = injector.DATA / "validation.json"
+
+
+@app.command()
+def validate(
+    scenario_ids: list[str] = typer.Argument(None, help="Scenarios to check (default: all)."),
+    settle: int = typer.Option(120, help="Seconds to wait after the fault before measuring."),
+    match: str = typer.Option("", help="Only scenarios whose id contains this text."),
+) -> None:
+    """Check each scenario produces a visible symptom (no LLM): break, wait, measure, reset."""
+    from firstwatch.fixer.agent import _error_ratio
+    from firstwatch.mcp_server import server as tools
+    results = json.loads(VALIDATION.read_text()) if VALIDATION.is_file() else {}
+    ids = [i for i in (scenario_ids or injector.list_scenarios()) if match in i]
+    for sid in ids:
+        console.rule(sid)
+        injector.reset()
+        with console.status("cool-down"):
+            _wait_healthy()
+        try:
+            injector.break_app(sid)
+            time.sleep(settle)
+            fe = _error_ratio("frontend") or 0.0
+            p95 = tools._prom("histogram_quantile(0.95, sum by (le) (rate(" + tools.DURATION +
+                              "{service_name='frontend',span_kind='SPAN_KIND_SERVER'}[3m])))")
+            p95 = float(p95[0]["value"][1]) if p95 and p95[0]["value"][1] not in ("NaN",) else 0.0
+            sc = injector.Scenario.load(sid)
+            root = _error_ratio(sc.service)
+            visible = fe >= 0.05 or p95 >= 2000
+            results[sid] = {"visible": visible, "frontend_error": round(fe, 4), "frontend_p95_ms": round(p95),
+                            "service_error": None if root is None else round(root, 4), "at": time.time()}
+            console.print(f"{'[green]visible' if visible else '[red]NOT visible'}[/]: frontend errors {fe:.1%}, "
+                          f"p95 {p95:.0f} ms, {sc.service} errors {'-' if root is None else f'{root:.1%}'}")
+        except Exception as e:
+            results[sid] = {"visible": False, "error": str(e)[:300], "at": time.time()}
+            console.print(f"[red]failed: {e}[/red]")
+        finally:
+            injector.reset()
+            VALIDATION.parent.mkdir(exist_ok=True)
+            VALIDATION.write_text(json.dumps(results, indent=2))
+    ok = sum(1 for i in ids if results.get(i, {}).get("visible"))
+    console.print(f"[bold]{ok}/{len(ids)} scenarios produce a visible symptom[/bold]")
+
+
 @app.command("eval")
 def eval_(
     scenario_ids: list[str] = typer.Argument(None, help="Scenarios to run (default: all)."),
     settle: int = typer.Option(120, help="Seconds to let errors build up after the fault, before alerting."),
     alert: str = typer.Option(DEFAULT_ALERT, help="Alert text given to the agent."),
     fix: bool = typer.Option(True, help="Also propose a fix, auto-approve it and check the shop recovers."),
+    match: str = typer.Option("", help="Only scenarios whose id contains this text."),
+    skip_done: bool = typer.Option(False, help="Skip scenarios already scored in an earlier eval file."),
+    only_visible: bool = typer.Option(True, help="Skip scenarios that `firstwatch validate` found invisible."),
 ) -> None:
-    """Score the agent: for each scenario reset, break, wait, investigate, (fix), score, reset."""
+    """Score the agent: for each scenario reset, break, wait, investigate, (fix), score, reset.
+    The rule-based baseline is scored on the same broken shop, just before the agent."""
+    from firstwatch import baseline
     from firstwatch.agent.investigator import RUNS, investigate as run
     from firstwatch.scorer import score
 
-    ids = scenario_ids or injector.list_scenarios()
+    ids = [i for i in (scenario_ids or injector.list_scenarios()) if match in i]
+    if only_visible and VALIDATION.is_file():
+        seen = json.loads(VALIDATION.read_text())
+        hidden = [i for i in ids if i in seen and not seen[i]["visible"]]
+        if hidden:
+            console.print(f"[dim]skipping {len(hidden)} scenarios with no visible symptom: {', '.join(hidden)}[/dim]")
+        ids = [i for i in ids if i not in hidden]
+    if skip_done:
+        done = {r["scenario"] for p in RUNS.glob("eval-*.json") for r in json.loads(p.read_text()) if "error" not in r}
+        ids = [i for i in ids if i not in done]
+    console.print(f"[bold]{len(ids)} scenarios[/bold]")
+    started_tag = time.strftime("%Y%m%d-%H%M%S")
     rows = []
     for sid in ids:
         console.rule(f"[bold]{sid}")
@@ -178,6 +238,15 @@ def eval_(
         with console.status(f"Letting errors build up for {settle}s..."):
             time.sleep(settle)
         gt = injector.active_injection()["ground_truth"]
+        try:
+            b = baseline.diagnose()
+            bs = score(b, gt)
+            base_row = {"baseline_correct": bs.correct, "baseline": {"service": b.root_cause_service,
+                        "commit": b.culprit_commit, "action": b.recommended_action, **bs.as_dict()}}
+            console.print(f"[dim]baseline: {b.root_cause_service}, {b.recommended_action}, "
+                          f"{'correct' if bs.correct else 'wrong'}[/dim]")
+        except Exception as e:
+            base_row = {"baseline_correct": False, "baseline": {"error": str(e)}}
         run_id: dict = {}
 
         def on_event(kind: str, data: dict) -> None:
@@ -185,8 +254,9 @@ def eval_(
                 run_id["id"] = data["run_id"]
             _print_event(kind, data)
 
+        sc_alert = injector.Scenario.load(sid).alert or alert
         try:
-            diag, stats = asyncio.run(run(alert, on_event=on_event))
+            diag, stats = asyncio.run(run(sc_alert, on_event=on_event))
             _print_diagnosis(diag, stats)
             sc = score(diag, gt)
             fixed = fix_plan = fix_attempts = None
@@ -199,7 +269,8 @@ def eval_(
                     f = asyncio.run(fixer.approve(run_id["id"], on_event=_print_event))
                 fixed = f.status == "recovered"
                 console.print(f"[bold]Recovered:[/bold] {fixed}")
-            rows.append({"scenario": sid, "run_id": run_id.get("id"), **sc.as_dict(),
+            rows.append({"scenario": sid, "run_id": run_id.get("id"), **base_row,
+                         "category_expected": gt.get("category"), **sc.as_dict(),
                          "fixed": fixed, "fix_plan": fix_plan, "fix_attempts": fix_attempts, "confidence": diag.confidence,
                          "tool_calls": stats.tool_calls, "seconds": round(stats.seconds),
                          "tokens": stats.input_tokens + stats.output_tokens,
@@ -212,10 +283,15 @@ def eval_(
             import traceback
             console.print(f"[red]Run failed: {type(e).__name__}: {e}[/red]")
             console.print("".join(traceback.format_exception(e)[-6:]), markup=False, highlight=False)
-            rows.append({"scenario": sid, "correct": False, "error": f"{type(e).__name__}: {e}", "expected": gt})
+            rows.append({"scenario": sid, "correct": False, "error": f"{type(e).__name__}: {e}", "expected": gt,
+                         **base_row, "category_expected": gt.get("category")})
         finally:
             with console.status("Reverting..."):
                 injector.reset()
+        # save after every scenario so a long run can stop and resume (--skip-done)
+        RUNS.mkdir(exist_ok=True)
+        out_path = RUNS / f"eval-{started_tag}.json"
+        out_path.write_text(json.dumps(rows, indent=2, default=str))
 
     t = Table("Scenario", "Correct", "Service", "Category", "Culprit", "Action", "Fixed", "Conf", "Tools", "Time")
     yn = lambda b: "[green]✓" if b else "[red]✗"  # noqa: E731
@@ -229,10 +305,9 @@ def eval_(
     n = sum(r["correct"] for r in rows)
     nf = sum(bool(r.get("fixed")) for r in rows)
     console.print(f"[bold]{n}/{len(rows)} diagnosed correctly" + (f", {nf}/{len(rows)} fixed" if fix else "") + "[/bold]")
-    RUNS.mkdir(exist_ok=True)
-    out = RUNS / f"eval-{time.strftime('%Y%m%d-%H%M%S')}.json"
-    out.write_text(json.dumps(rows, indent=2, default=str))
-    console.print(f"[dim]saved {out}[/dim]")
+    nb = sum(bool(r.get("baseline_correct")) for r in rows)
+    console.print(f"[bold]baseline: {nb}/{len(rows)} diagnosed correctly[/bold]")
+    console.print(f"[dim]saved {RUNS / f'eval-{started_tag}.json'}[/dim]")
 
 
 if __name__ == "__main__":

@@ -31,6 +31,8 @@ class Scenario:
     fault: dict
     ground_truth: dict
     noise: list[dict]
+    alert: str | None = None
+    difficulty: str = "normal"
 
     @classmethod
     def load(cls, scenario_id: str) -> "Scenario":
@@ -43,6 +45,8 @@ class Scenario:
             fault=d["fault"],
             ground_truth=d["ground_truth"],
             noise=d.get("noise", []),
+            alert=d.get("alert"),
+            difficulty=d.get("difficulty", "normal"),
         )
 
 
@@ -74,8 +78,24 @@ def _apply_edits(rel_file: str, edits: list[dict]) -> None:
     path.write_text(text)
 
 
-def _commit(rel_file: str, message: str, author: str) -> str:
-    _git("add", rel_file)
+def _append(rel_file: str, text: str) -> None:
+    path = SHOP / rel_file
+    path.write_text(path.read_text() + text)
+
+
+def _psql(sql: str, stop_on_error: bool = True) -> str:
+    """Run SQL as the database superuser inside the shop's Postgres container."""
+    res = subprocess.run(["docker", "exec", "-i", "astronomy-db", "psql", "-U", "postgres", "-d", "astronomy_db",
+                          "-v", f"ON_ERROR_STOP={1 if stop_on_error else 0}", "-q"],
+                         input=sql, capture_output=True, text=True)
+    if stop_on_error and res.returncode != 0:
+        raise RuntimeError(f"SQL failed: {res.stderr.strip()}")
+    return res.stdout + res.stderr
+
+
+def _commit(rel_file: str | list[str], message: str, author: str) -> str:
+    for f in [rel_file] if isinstance(rel_file, str) else rel_file:
+        _git("add", f)
     name, email = author.rsplit("<", 1)
     _git("-c", f"user.name={name.strip()}", "-c", f"user.email={email.rstrip('>')}",
          "commit", "-q", "-m", message)
@@ -134,8 +154,11 @@ def break_app(scenario_id: str) -> dict:
     sc = Scenario.load(scenario_id)
     base = _git("rev-parse", "HEAD")
 
-    for n in sc.noise:
-        _apply_edits(n["file"], n["edits"])
+    for n in sc.noise:  # decoy commits: harmless changes that land just before the fault
+        if "append" in n:
+            _append(n["file"], n["append"])
+        else:
+            _apply_edits(n["file"], n["edits"])
         _commit(n["file"], n["message"], n["author"])
 
     fault_commit = None
@@ -146,6 +169,14 @@ def break_app(scenario_id: str) -> dict:
         _deploy(f["deploy"])
     elif f["type"] == "container_stop":
         _run(["docker", "stop", f["container"]])
+    elif f["type"] == "sql_migration":
+        # a migration file pair is committed, then applied to the live database
+        for key in ("up", "down"):
+            path = SHOP / f[f"{key}_file"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f[key])
+        fault_commit = _commit([f["up_file"], f["down_file"]], f["message"], f["author"])
+        _psql(f["up"])
     else:
         raise RuntimeError(f"Unknown fault type {f['type']}")
 
@@ -172,6 +203,9 @@ def reset() -> str | None:
         _deploy(f["deploy"])
     elif f["type"] == "container_stop":
         _run(["docker", "start", f["container"]])
+    elif f["type"] == "sql_migration":
+        _psql(f["down"], stop_on_error=False)  # may already be rolled back by an approved fix
+        _git("reset", "-q", "--hard", inj["base_commit"])
     con = _db()
     con.execute("UPDATE injections SET reverted_at=? WHERE id=?", (time.time(), inj["id"]))
     con.commit()

@@ -1,0 +1,46 @@
+id: m3-catalog-addr-host-decoys
+category: bad_config
+service: frontend
+difficulty: hard
+description: PRODUCT_CATALOG_ADDR is changed to an address that does not answer, so frontend, checkout, recommendation cannot
+  reach their dependency. Decoy commits land just before it.
+noise:
+- file: src/frontend/README.md
+  append: '
+
+    See the main README for local development.
+
+    '
+  message: 'docs(frontend): link to local dev instructions'
+  author: Priya Shah <priya@astronomy.shop>
+- file: .env
+  append: '
+
+    # Reviewed service addresses for Q1 network audit
+
+    '
+  message: 'ops: annotate .env after network audit'
+  author: Tomás Reyes <tomas@astronomy.shop>
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: PRODUCT_CATALOG_ADDR=product-catalog:${PRODUCT_CATALOG_PORT}
+    replace: PRODUCT_CATALOG_ADDR=catalog:${PRODUCT_CATALOG_PORT}
+  message: 'ops: shorten product catalog hostname'
+  author: Tomás Reyes <tomas@astronomy.shop>
+  deploy:
+  - frontend
+  - checkout
+  - recommendation
+ground_truth:
+  service: frontend
+  alt_services:
+  - checkout
+  - recommendation
+  - checkout
+  - recommendation
+  - product-catalog
+  cause: PRODUCT_CATALOG_ADDR changed from `product-catalog:${PRODUCT_CATALOG_PORT}` to `catalog:${PRODUCT_CATALOG_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

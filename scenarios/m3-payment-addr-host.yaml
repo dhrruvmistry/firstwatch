@@ -1,0 +1,22 @@
+id: m3-payment-addr-host
+category: bad_config
+service: checkout
+difficulty: normal
+description: PAYMENT_ADDR is changed to an address that does not answer, so checkout cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: PAYMENT_ADDR=payment:${PAYMENT_PORT}
+    replace: PAYMENT_ADDR=payments:${PAYMENT_PORT}
+  message: 'ops: rename payment service endpoint'
+  author: Lena Varga <lena@astronomy.shop>
+  deploy:
+  - checkout
+ground_truth:
+  service: checkout
+  alt_services:
+  - payment
+  cause: PAYMENT_ADDR changed from `payment:${PAYMENT_PORT}` to `payments:${PAYMENT_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

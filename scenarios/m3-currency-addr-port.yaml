@@ -1,0 +1,25 @@
+id: m3-currency-addr-port
+category: bad_config
+service: frontend
+difficulty: normal
+description: CURRENCY_ADDR is changed to an address that does not answer, so frontend, checkout cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: CURRENCY_ADDR=currency:${CURRENCY_PORT}
+    replace: CURRENCY_ADDR=currency:7002
+  message: 'ops: pin currency port'
+  author: Priya Shah <priya@astronomy.shop>
+  deploy:
+  - frontend
+  - checkout
+ground_truth:
+  service: frontend
+  alt_services:
+  - checkout
+  - checkout
+  - currency
+  cause: CURRENCY_ADDR changed from `currency:${CURRENCY_PORT}` to `currency:7002`.
+  culprit: fault_commit
+  fix_type: config_fix

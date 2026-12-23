@@ -1,0 +1,22 @@
+id: m3-email-addr-host
+category: bad_config
+service: checkout
+difficulty: normal
+description: EMAIL_ADDR is changed to an address that does not answer, so checkout cannot reach their dependency.
+fault:
+  type: env_change
+  file: .env
+  edits:
+  - find: EMAIL_ADDR=http://email:${EMAIL_PORT}
+    replace: EMAIL_ADDR=http://mailer:${EMAIL_PORT}
+  message: 'ops: switch order emails to mailer host'
+  author: Jonas Berg <jonas@astronomy.shop>
+  deploy:
+  - checkout
+ground_truth:
+  service: checkout
+  alt_services:
+  - email
+  cause: EMAIL_ADDR changed from `http://email:${EMAIL_PORT}` to `http://mailer:${EMAIL_PORT}`.
+  culprit: fault_commit
+  fix_type: config_fix

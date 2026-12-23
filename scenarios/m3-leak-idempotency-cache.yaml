@@ -1,0 +1,28 @@
+id: m3-leak-idempotency-cache
+category: memory_leak
+service: payment
+difficulty: normal
+description: An idempotency cache keeps a 2 MB receipt per charge and never evicts, so payment runs out of memory.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: const LOYALTY_LEVEL = ['platinum', 'gold', 'silver', 'bronze'];
+    replace: 'const LOYALTY_LEVEL = [''platinum'', ''gold'', ''silver'', ''bronze''];
+
+
+      // Idempotency: remember receipts so retried charges are not billed twice.
+
+      const receipts = new Map();'
+  - find: '    const transactionId = uuidv4();'
+    replace: "    const transactionId = uuidv4();\n    receipts.set(transactionId, { request, receipt: Buffer.alloc(2 * 1024\
+      \ * 1024, 1) });"
+  message: 'payment: make charges idempotent'
+  author: Mei Lin <mei@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: An idempotency cache keeps a 2 MB receipt per charge and never evicts, so payment runs out of memory.
+  culprit: fault_commit
+  fix_type: code_fix_and_restart

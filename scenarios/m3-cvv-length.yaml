@@ -1,0 +1,21 @@
+id: m3-cvv-length
+category: bad_commit
+service: payment
+difficulty: normal
+description: A new CVV rule requires 4 digits, so every 3-digit CVV is rejected.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    if (!valid) {'
+    replace: "    if (String(cvv).length < 4) {\n      throw new Error('Card security code is too short.');\n    }\n\n   \
+      \ if (!valid) {"
+  message: 'payment: tighten CVV validation'
+  author: Sam Okafor <sam@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: A new CVV rule requires 4 digits, so every 3-digit CVV is rejected.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

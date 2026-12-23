@@ -1,0 +1,15 @@
+id: m3-quote-down
+category: crashed_service
+service: quote
+difficulty: normal
+description: Quote is stopped, so shipping quotes fail.
+fault:
+  type: container_stop
+  container: quote
+ground_truth:
+  service: quote
+  alt_services:
+  - shipping
+  cause: quote container is not running.
+  culprit: none
+  fix_type: restart

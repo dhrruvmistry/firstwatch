@@ -1,0 +1,21 @@
+id: m3-card-number-truncated
+category: bad_commit
+service: payment
+difficulty: normal
+description: Card numbers are normalised and cut to 15 digits, so 16-digit cards fail validation.
+fault:
+  type: code_change
+  file: src/payment/charge.js
+  edits:
+  - find: '    const card = cardValidator(number);'
+    replace: "    // Normalise: strip separators before validating\n    const card = cardValidator(String(number).replace(/\\\
+      D/g, '').slice(0, 15));"
+  message: 'payment: normalise card numbers before validation'
+  author: Mei Lin <mei@astronomy.shop>
+  deploy:
+  - payment
+ground_truth:
+  service: payment
+  cause: Card numbers are normalised and cut to 15 digits, so 16-digit cards fail validation.
+  culprit: fault_commit
+  fix_type: code_fix_or_rollback

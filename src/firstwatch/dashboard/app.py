@@ -160,8 +160,8 @@ async def error_rate(request: Request) -> JSONResponse:
     end = min(float(request.query_params.get("end", time.time())), time.time())
     # "or vector(0)": with no errors at all the error series does not exist, and x/nothing is empty
     q = ("(sum(rate(traces_span_metrics_calls_total{service_name='frontend',span_kind='SPAN_KIND_SERVER',"
-         "status_code='STATUS_CODE_ERROR'}[1m])) or vector(0)) / sum(rate(traces_span_metrics_calls_total{"
-         "service_name='frontend',span_kind='SPAN_KIND_SERVER'}[1m]))")
+         "status_code='STATUS_CODE_ERROR'}[3m])) or vector(0)) / sum(rate(traces_span_metrics_calls_total{"
+         "service_name='frontend',span_kind='SPAN_KIND_SERVER'}[3m]))")
     try:
         async with httpx.AsyncClient(timeout=5) as c:
             r = await c.get(f"{PROMETHEUS}/api/v1/query_range",

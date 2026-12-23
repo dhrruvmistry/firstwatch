@@ -77,7 +77,7 @@ def _ago(ts: float) -> str:
 def service_health(window_minutes: int = 5) -> str:
     """Error rate, request rate and p95 latency for every service over the last window.
     Start here to see what is unhealthy."""
-    w = f"{window_minutes}m"
+    w = f"{max(3, window_minutes)}m"  # metrics arrive about once a minute; shorter windows are empty
     total = _prom(f"sum by (service_name) (rate({CALLS}{{span_kind='SPAN_KIND_SERVER'}}[{w}]))")
     errs = _prom(f"sum by (service_name) (rate({CALLS}{{span_kind='SPAN_KIND_SERVER',"
                  f"status_code='STATUS_CODE_ERROR'}}[{w}]))")
@@ -105,7 +105,7 @@ def service_health(window_minutes: int = 5) -> str:
 @server.tool()
 def error_rate_by_operation(service: str, window_minutes: int = 5) -> str:
     """Error rate per span/operation for one service, to see which endpoints fail."""
-    w = f"{window_minutes}m"
+    w = f"{max(3, window_minutes)}m"  # metrics arrive about once a minute; shorter windows are empty
     sel = f"service_name='{service}'"
     total = _prom(f"sum by (span_name) (rate({CALLS}{{{sel}}}[{w}]))")
     errs = _prom(f"sum by (span_name) (rate({CALLS}{{{sel},status_code='STATUS_CODE_ERROR'}}[{w}]))")
@@ -118,9 +118,9 @@ def error_rate_by_operation(service: str, window_minutes: int = 5) -> str:
 
 @server.tool()
 def error_timeline(service: str, minutes: int = 30) -> str:
-    """Error rate of a service over time (1-minute rate), to find when errors started."""
-    q = (f"(sum(rate({CALLS}{{service_name='{service}',status_code='STATUS_CODE_ERROR'}}[1m])) or vector(0)) / "
-         f"sum(rate({CALLS}{{service_name='{service}'}}[1m]))")
+    """Error rate of a service over time (3-minute rolling rate; metrics arrive about once a minute), to find when errors started."""
+    q = (f"(sum(rate({CALLS}{{service_name='{service}',status_code='STATUS_CODE_ERROR'}}[3m])) or vector(0)) / "
+         f"sum(rate({CALLS}{{service_name='{service}'}}[3m]))")
     res = _prom_range(q, minutes, points=20)
     if not res:
         return f"No data for {service}."

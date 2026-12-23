@@ -82,9 +82,20 @@ def _commit(rel_file: str, message: str, author: str) -> str:
     return _git("rev-parse", "HEAD")
 
 
+# Services whose image FirstWatch builds from ./shop source (see infra/compose.firstwatch.yaml).
+# Every other service runs its published image: a deploy just recreates the container, which is
+# enough for config changes. (compose.yaml has build sections for everything, so a blanket
+# --build would compile e.g. the .NET cart service from scratch.)
+BUILT_FROM_SOURCE = {"payment"}
+
+
 def _deploy(services: list[str]) -> None:
-    # --build only rebuilds services that have a local build (payment); others just recreate.
-    _run([str(SHOP_SH), "up", "--build", "--no-deps", *services])
+    build = [s for s in services if s in BUILT_FROM_SOURCE]
+    other = [s for s in services if s not in BUILT_FROM_SOURCE]
+    if build:
+        _run([str(SHOP_SH), "up", "--build", "--no-deps", *build])
+    if other:
+        _run([str(SHOP_SH), "up", "--no-build", "--force-recreate", "--no-deps", *other])
 
 
 # ---------- answers store ----------

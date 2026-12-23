@@ -173,6 +173,43 @@ async def error_rate(request: Request) -> JSONResponse:
         return JSONResponse({"points": [], "ok": False, "error": f"Prometheus unreachable: {e}"})
 
 
+# ---------- the service map ----------
+
+CALLS = "traces_span_metrics_calls_total"
+DUR = "traces_span_metrics_duration_milliseconds_bucket"
+
+
+async def _prom_vector(c: httpx.AsyncClient, q: str) -> dict[str, float]:
+    r = await c.get(f"{PROMETHEUS}/api/v1/query", params={"query": q})
+    return {x["metric"].get("service_name", "?"): float(x["value"][1]) for x in r.json()["data"]["result"]}
+
+
+async def services(_: Request) -> JSONResponse:
+    """Per-service request rate, error ratio, p95 and container state, for the live map."""
+    out: dict[str, dict] = {}
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            sel = "span_kind='SPAN_KIND_SERVER'"
+            total, errs, p95 = await asyncio.gather(
+                _prom_vector(c, f"sum by (service_name) (rate({CALLS}{{{sel}}}[3m]))"),
+                _prom_vector(c, f"sum by (service_name) (rate({CALLS}{{{sel},status_code='STATUS_CODE_ERROR'}}[3m]))"),
+                _prom_vector(c, f"histogram_quantile(0.95, sum by (service_name, le) (rate({DUR}{{{sel}}}[3m])))"))
+        for svc, rps in total.items():
+            out[svc] = {"rps": rps, "error": (errs.get(svc, 0.0) / rps) if rps else 0.0,
+                        "p95": p95.get(svc) if p95.get(svc) == p95.get(svc) else None}
+        ok = True
+    except Exception:
+        ok = False
+    proc = await asyncio.create_subprocess_exec(
+        "docker", "ps", "-a", "--filter", "label=com.docker.compose.project=firstwatch",
+        "--format", "{{.Names}}|{{.State}}", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    raw, _ = await proc.communicate()
+    for line in raw.decode().splitlines():
+        name, st = line.split("|", 1)
+        out.setdefault(name, {"rps": 0.0, "error": 0.0, "p95": None})["state"] = st
+    return JSONResponse({"ok": ok, "services": out, "at": time.time()})
+
+
 async def index(_: Request) -> FileResponse:
     return FileResponse(STATIC / "index.html")
 
@@ -188,5 +225,6 @@ app = Starlette(routes=[
     Route("/api/investigate", investigate, methods=["POST"]),
     Route("/api/live", live_stream),
     Route("/api/error-rate", error_rate),
+    Route("/api/services", services),
     Mount("/static", StaticFiles(directory=STATIC), name="static"),
 ])

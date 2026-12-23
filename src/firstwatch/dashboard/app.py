@@ -29,29 +29,59 @@ PROMETHEUS = os.environ.get("FW_PROMETHEUS", "http://localhost:9090")
 
 
 class Live:
-    """The one investigation that can run at a time, fanned out to every open page."""
+    """The one agent job (investigate, propose a fix, or deploy one) that can run at a time,
+    fanned out to every open page."""
 
     def __init__(self) -> None:
         self.running = False
+        self.job = ""
+        self.run_id = ""
         self.events: list[dict] = []
         self.subscribers: set[asyncio.Queue] = set()
+        self.started = time.time()
 
     def publish(self, kind: str, data: dict) -> None:
-        ev = {"kind": kind, "t": round(time.time() - self.started, 2), **data}
+        ev = {"kind": kind, "job": self.job, "t": round(time.time() - self.started, 2), **data}
+        if kind == "done":
+            self.run_id = data.get("run_id", self.run_id)
         self.events.append(ev)
         for q in self.subscribers:
             q.put_nowait(ev)
 
-    async def run(self, alert: str) -> None:
+    def _begin(self, job: str, run_id: str = "") -> None:
+        self.running, self.job, self.run_id, self.events, self.started = True, job, run_id, [], time.time()
+
+    def _end(self) -> None:
+        self.running = False
+        self.publish("end", {"run_id": self.run_id})
+
+    async def investigate(self, alert: str) -> None:
         from firstwatch.agent.investigator import investigate
-        self.running, self.events, self.started = True, [], time.time()
+        from firstwatch.fixer import agent as fixer
+        self._begin("investigate")
         try:
             await investigate(alert, on_event=self.publish)
+            # straight on to proposing a fix; nothing is applied until a human approves
+            self.job = "fix"
+            await fixer.propose(self.run_id, on_event=self.publish)
         except Exception as e:  # surfaced to the page, not swallowed
-            self.publish("error", {"text": str(e)})
+            self.publish("error", {"text": f"{type(e).__name__}: {e}"})
         finally:
-            self.running = False
-            self.publish("end", {})
+            self._end()
+
+    async def fix_job(self, run_id: str, job: str) -> None:
+        from firstwatch.fixer import agent as fixer
+        self._begin(job, run_id)
+        try:
+            if job == "fix":
+                await fixer.propose(run_id, on_event=self.publish)
+            else:
+                async with busy:
+                    await fixer.approve(run_id, on_event=self.publish)
+        except Exception as e:
+            self.publish("error", {"text": f"{type(e).__name__}: {e}"})
+        finally:
+            self._end()
 
 
 live = Live()
@@ -67,14 +97,18 @@ def _json_file(p: Path) -> dict | list:
 async def runs(_: Request) -> JSONResponse:
     out = []
     for p in sorted(RUNS.glob("2*.json"), reverse=True)[:100]:
+        if "." in p.stem:  # 2026...fix.json belongs to its run
+            continue
         d = _json_file(p)
+        fix = RUNS / f"{p.stem}.fix.json"
+        fix_status = _json_file(fix).get("status") if fix.is_file() else None
         diag = d["diagnosis"]
         out.append({"id": p.stem, "alert": d["alert"], "model": d.get("model"),
                     "started_at": d.get("started_at") or p.stat().st_mtime,
                     "summary": diag["summary"], "service": diag["root_cause_service"],
                     "confidence": diag["confidence"], "escalate": diag["escalate"],
                     "action": diag["recommended_action"], "seconds": d["stats"]["seconds"],
-                    "tool_calls": d["stats"]["tool_calls"]})
+                    "tool_calls": d["stats"]["tool_calls"], "fix_status": fix_status})
     return JSONResponse(out)
 
 
@@ -84,7 +118,37 @@ async def run(request: Request) -> JSONResponse:
         return JSONResponse({"error": "No run with that id."}, status_code=404)
     d = _json_file(p)
     d.pop("transcript", None)
+    fix = RUNS / f"{p.stem}.fix.json"
+    d["fix"] = _json_file(fix) if fix.is_file() else None
     return JSONResponse(d)
+
+
+def _run_exists(run_id: str) -> bool:
+    p = RUNS / f"{run_id}.json"
+    return p.is_file() and p.parent == RUNS and "." not in run_id
+
+
+async def fix_action(request: Request) -> JSONResponse:
+    """POST /api/runs/{id}/fix/{action}: propose | approve | reject."""
+    from firstwatch.fixer import agent as fixer
+    run_id, action = request.path_params["id"], request.path_params["action"]
+    if not _run_exists(run_id):
+        return JSONResponse({"error": "No run with that id."}, status_code=404)
+    if action == "reject":
+        try:
+            return JSONResponse({"ok": True, "fix": fixer.reject(run_id).__dict__})
+        except RuntimeError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+    if action not in ("propose", "approve"):
+        return JSONResponse({"error": "Unknown action."}, status_code=404)
+    if live.running:
+        return JSONResponse({"error": "FirstWatch is already working on something. Wait for it to finish."}, status_code=409)
+    if action == "approve":
+        f = fixer.Fix.load(run_id)
+        if not f or f.status != "proposed":
+            return JSONResponse({"error": "There is no proposed fix waiting for approval."}, status_code=409)
+    asyncio.create_task(live.fix_job(run_id, "fix" if action == "propose" else "approve"))
+    return JSONResponse({"ok": True})
 
 
 async def evals(_: Request) -> JSONResponse:
@@ -101,7 +165,8 @@ async def state(_: Request) -> JSONResponse:
     inj = injector.active_injection()
     return JSONResponse({
         "fault_active": bool(inj), "injected_at": inj["injected_at"] if inj else None,
-        "investigating": live.running, "busy": busy.locked(),
+        "investigating": live.running, "job": live.job if live.running else None,
+        "job_run": live.run_id if live.running else None, "busy": busy.locked(),
         "scenarios": len(injector.list_scenarios()),
     })
 
@@ -130,7 +195,7 @@ async def investigate(request: Request) -> JSONResponse:
         return JSONResponse({"error": "An investigation is already running."}, status_code=409)
     body = await request.json() if await request.body() else {}
     alert = body.get("alert") or "High error rate detected on the storefront (frontend 5xx above 5%)."
-    asyncio.create_task(live.run(alert))
+    asyncio.create_task(live.investigate(alert))
     return JSONResponse({"ok": True})
 
 
@@ -218,6 +283,7 @@ app = Starlette(routes=[
     Route("/", index),
     Route("/api/runs", runs),
     Route("/api/runs/{id}", run),
+    Route("/api/runs/{id}/fix/{action}", fix_action, methods=["POST"]),
     Route("/api/evals", evals),
     Route("/api/state", state),
     Route("/api/break", break_shop, methods=["POST"]),

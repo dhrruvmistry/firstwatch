@@ -300,13 +300,13 @@ function markMap({ inspect = null, root = null } = {}) {
 
 const STAGES = [
   ["Break", "Fault deployed"], ["Detect", "Errors cross 5%"], ["Investigate", "Gathering evidence"],
-  ["Decide", "Culprit named"], ["Fix", "Patch and test"], ["Hand over", "Pull request"], ["Confirm", "Errors back to normal"],
+  ["Decide", "Culprit named"], ["Fix", "Patch tested in a sandbox"], ["Hand over", "Waiting for your approval"], ["Confirm", "Errors back to normal"],
 ];
 
 function railHtml(done, now) {
   return `<ol class="rail" aria-label="Incident progress">${STAGES.map(([b, s], i) => {
-    const cls = i < done ? "done" : i === now ? "now" : i >= 4 ? "later" : "";
-    return `<li class="${cls}"${i === now ? ' aria-current="step"' : ""}><b>${b}</b>${i >= 4 ? "Coming in milestone 2" : s}</li>`;
+    const cls = i < done ? "done" : i === now ? "now" : "";
+    return `<li class="${cls}"${i === now ? ' aria-current="step"' : ""}><b>${b}</b>${s}</li>`;
   }).join("")}</ol>`;
 }
 
@@ -437,6 +437,7 @@ function incidentShell() {
     <div id="rail"></div>
     <section class="trace" id="trace"></section>
     <section class="stage"><div class="verdict" id="verdict"></div>${mapHtml()}</section>
+    <section class="fixsec" id="fix" hidden></section>
     <section class="columns" id="columns" hidden>
       <div><h3 id="steps-head">Investigation</h3><ol class="steps" id="steps"></ol></div>
       <div><h3>Hypotheses</h3><div id="reasoning"></div></div>
@@ -455,13 +456,14 @@ function liveTrace(markers) {
 function showLive() {
   incidentShell();
   $("#columns").hidden = false;
-  const live = { alert: "", diagnosis: null, stats: null, events: [], running: true, started: Date.now() / 1000 };
+  const live = { alert: "", diagnosis: null, stats: null, events: [], fixEvents: [], running: true, started: Date.now() / 1000 };
   const markers = () => [
     ...(state.injected_at ? [{ t: state.injected_at, label: "Fault injected" }] : []),
     { t: live.started, label: "Investigation started" }];
   const draw = (animate) => {
-    const lastCall = [...live.events].reverse().find((e) => e.kind === "tool_call");
-    setRail(live.diagnosis ? 4 : 2, live.diagnosis ? -1 : 2);
+    const lastCall = live.diagnosis ? null : [...live.events].reverse().find((e) => e.kind === "tool_call");
+    setRail(live.diagnosis ? 4 : 2, live.diagnosis ? 4 : 2);
+    if (live.diagnosis) { $("#fix").hidden = false; $("#fix").innerHTML = fixProgressHtml(live.fixEvents, "Writing a fix"); }
     const hadVerdict = !!$("#verdict .facts");
     if (live.diagnosis ? !hadVerdict : !$("#verdict .statement")) $("#verdict").innerHTML = verdictHtml(live.alert, live.diagnosis, live.stats);
     else if (!live.diagnosis) $("#verdict .alert-line").innerHTML = `<strong>Alert</strong> ${esc(live.alert || "Starting the investigation")}`;
@@ -481,20 +483,30 @@ function showLive() {
     if (e.kind === "start") { live.alert = e.alert; live.started = Date.now() / 1000 - e.t; }
     else if (e.kind === "done") { live.diagnosis = e.diagnosis; live.stats = e.stats; live.id = e.run_id; }
     else if (e.kind === "end") {
-      live.running = false; stopLive(); refreshState();
-      if (live.id) history.replaceState(null, "", `#/runs/${live.id}`);
-    } else live.events.push(e);
+      live.running = false; stopLive();
+      refreshState().then(() => {
+        const id = live.id || e.run_id;
+        if (id) { history.replaceState(null, "", `#/runs/${id}`); showRun(id, { keepScroll: true }); }
+      });
+      return;
+    } else if (e.job !== "investigate") live.fixEvents.push(e);
+    else live.events.push(e);
     draw(true);
   };
   draw(false);
 }
 
-async function showRun(id) {
+async function showRun(id, { keepScroll = false } = {}) {
   const r = await api(`/api/runs/${encodeURIComponent(id)}`).catch((e) => ({ error: e.message }));
   if (r.error) { view.innerHTML = emptyHtml("That investigation could not be found", r.error); return; }
+  const y = window.scrollY;
   incidentShell();
   $("#columns").hidden = false;
-  setRail(4, -1);
+  const st = r.fix?.status;
+  const rail = { proposing: [4, 4], proposed: [5, 5], approved: [6, 6], deploying: [6, 6], confirming: [6, 6],
+                 recovered: [7, -1], not_recovered: [6, 6] }[st] || [4, -1];
+  setRail(...rail);
+  renderFix(r, id);
   $("#verdict").innerHTML = verdictHtml(r.alert, r.diagnosis, r.stats);
   const n = (r.events || []).filter((e) => e.kind === "tool_call").length;
   $("#steps-head").innerHTML = `Investigation<small>${n} step${n === 1 ? "" : "s"}</small>`;
@@ -502,8 +514,146 @@ async function showRun(id) {
   $("#reasoning").innerHTML = reasoningHtml(r.diagnosis);
   markMap({ root: r.diagnosis.root_cause_service });
   fillBars();
-  const end = Math.min(r.started_at + r.stats.seconds + 300, Date.now() / 1000);
-  renderTrace($("#trace"), { end, markers: [{ t: r.started_at, label: "Investigation started" }] });
+  const fixDone = r.fix?.updated_at && ["recovered", "not_recovered"].includes(st) ? r.fix.updated_at : 0;
+  const end = Math.min(Math.max(r.started_at + r.stats.seconds + 300, fixDone + 60), Date.now() / 1000);
+  const markers = [{ t: r.started_at, label: "Investigation started" }];
+  if (fixDone) markers.push({ t: fixDone - (r.fix.confirm?.seconds || 0), label: "Fix deployed" });
+  renderTrace($("#trace"), { end, markers });
+  if (keepScroll) window.scrollTo(0, y);
+  if (state.investigating && state.job_run === id) followJob(id);
+}
+
+// ---------------- the fix ----------------
+
+const FIX_STATUS = {
+  proposing: "Writing a fix", proposed: "Waiting for your approval", failed: "Handed over to a human",
+  approved: "Approved", deploying: "Deploying", confirming: "Checking errors are back to normal",
+  recovered: "Fixed: errors are back to normal", not_recovered: "Deployed, but errors did not recover",
+  rejected: "Rejected",
+};
+const PLAN = { code_fix: "Code fix", config_fix: "Config fix", rollback: "Rollback", restart: "Restart", escalate: "No change" };
+
+// tiny markdown: headings, bold, code, bullets, paragraphs (input is escaped first)
+function md(src) {
+  const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const out = []; let list = false;
+  for (const line of String(src || "").split("\n")) {
+    const l = line.trimEnd();
+    if (/^\s*[-*] /.test(l)) { if (!list) { out.push("<ul>"); list = true; } out.push(`<li>${inline(l.replace(/^\s*[-*] /, ""))}</li>`); continue; }
+    if (list) { out.push("</ul>"); list = false; }
+    if (/^#{1,4} /.test(l)) out.push(`<h4>${inline(l.replace(/^#+ /, ""))}</h4>`);
+    else if (l.trim()) out.push(`<p>${inline(l)}</p>`);
+  }
+  if (list) out.push("</ul>");
+  return out.join("");
+}
+
+function diffHtml(diff) {
+  return `<pre class="diff">${String(diff || "").split("\n").map((l) => {
+    const c = l.startsWith("+++") || l.startsWith("---") ? "meta" : l.startsWith("+") ? "add" : l.startsWith("-") ? "del" : l.startsWith("@@") ? "hunk" : l.startsWith("diff ") || l.startsWith("index ") || l.startsWith("new file") ? "meta" : "";
+    return `<span class="${c}">${esc(l)}</span>`;
+  }).join("\n")}</pre>`;
+}
+
+function attemptsHtml(attempts) {
+  if (!attempts?.length) return "";
+  return `<ol class="attempts">${attempts.map((a, i) => `
+    <li class="${a.ok ? "ok" : "bad"}"><details>
+      <summary><span>Attempt ${i + 1}</span><span class="verdicts">
+        ${a.error ? `<em class="no">Rejected</em>` : `<em class="${a.reproduces ? "ok" : "no"}">${a.reproduces ? "✓" : "✗"} reproduces the bug</em>
+        <em class="${a.fixes ? "ok" : "no"}">${a.fixes ? "✓" : "✗"} passes after the patch</em>`}</span></summary>
+      <p>${esc(a.explanation)}</p>
+      ${a.error ? `<p class="no">${esc(a.error)}</p>` : ""}
+      ${a.test_code ? `<h5>Regression test</h5><pre>${esc(a.test_code)}</pre>` : ""}
+      ${a.before ? `<h5>Before the patch</h5><pre>${esc(a.before)}</pre>` : ""}
+      ${a.after ? `<h5>After the patch</h5><pre>${esc(a.after)}</pre>` : ""}
+    </details></li>`).join("")}</ol>`;
+}
+
+function confirmHtml(samples) {
+  if (!samples?.length) return "";
+  const W = 260, H = 44, max = Math.max(0.1, ...samples.map((s) => Math.max(s.frontend || 0, s.service || 0)));
+  const x = (i) => (samples.length === 1 ? W : (i / (samples.length - 1)) * W);
+  const y = (v) => H - 4 - (Math.min(v || 0, max) / max) * (H - 8);
+  const line = (k) => samples.map((s, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(s[k]).toFixed(1)}`).join("");
+  const last = samples[samples.length - 1];
+  return `<div class="confirm"><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true">
+      <line x1="0" x2="${W}" y1="${y(0.05)}" y2="${y(0.05)}" class="thr"/><path d="${line("service")}" class="svc"/><path d="${line("frontend")}" class="fe"/></svg>
+    <span>Storefront errors <b>${pct(last.frontend)}</b>, service errors <b>${pct(last.service)}</b>, ${last.running ? "running" : "not running"}, checked ${samples.length} time${samples.length === 1 ? "" : "s"}</span></div>`;
+}
+
+function renderFix(r, id) {
+  const el = $("#fix");
+  const f = r.fix;
+  if (!f) {
+    el.hidden = false;
+    el.innerHTML = `<div class="fix-head"><h2>Fix</h2></div><p class="muted">No fix has been proposed for this incident.</p>
+      <button class="btn" type="button" data-act="propose">Propose a fix</button>`;
+  } else {
+    el.hidden = false;
+    const waiting = f.status === "proposed";
+    el.innerHTML = `
+      <div class="fix-head"><h2>Proposed fix</h2><span class="fix-status s-${f.status}">${FIX_STATUS[f.status] || f.status}</span></div>
+      <p class="fix-summary">${esc(f.summary || "Working on it.")}</p>
+      <p class="muted">${PLAN[f.plan] || f.plan} for <b>${esc(f.service)}</b>${f.branch ? `, branch <code>${esc(f.branch)}</code>` : ""}${f.commit ? ` at <code>${esc(f.commit)}</code>` : ""}${f.attempts?.length ? `, ${f.attempts.length} sandbox attempt${f.attempts.length === 1 ? "" : "s"}` : ""}</p>
+      ${waiting ? `<div class="approve"><button class="btn primary big" type="button" data-act="approve">Approve and deploy</button>
+        <button class="btn quiet" type="button" data-act="reject">Reject</button>
+        <span class="muted">Nothing changes in the shop until you approve.</span></div>` : ""}
+      <div id="fix-live"></div>
+      ${f.confirm?.samples ? confirmHtml(f.confirm.samples) : ""}
+      <div class="fix-grid">
+        <div>${f.diff ? `<h3>Change</h3>${diffHtml(f.diff)}` : ""}${attemptsHtml(f.attempts)}</div>
+        <div>${f.report ? `<h3>Incident report</h3><div class="prose">${md(f.report)}</div>` : ""}
+             ${f.pr ? `<details class="pr" ${f.report ? "" : "open"}><summary>Pull request description</summary><div class="prose">${md(f.pr)}</div></details>` : ""}</div>
+      </div>`;
+  }
+  el.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", async () => {
+    const act = b.dataset.act;
+    if (act === "approve") b.textContent = "Deploying...";
+    el.querySelectorAll("[data-act]").forEach((x) => (x.disabled = true));
+    try {
+      await api(`/api/runs/${encodeURIComponent(id)}/fix/${act}`, { method: "POST", body: "{}" });
+      if (act === "reject") { toast("Fix rejected. The branch was deleted."); return showRun(id, { keepScroll: true }); }
+      toast(act === "approve" ? "Approved. Deploying the fix and watching the error rate." : "Writing a fix.");
+      await refreshState();
+      followJob(id);
+    } catch (e) { toast(e.message, true); el.querySelectorAll("[data-act]").forEach((x) => (x.disabled = false)); }
+  }));
+}
+
+function fixProgressHtml(events, title) {
+  const last = events[events.length - 1];
+  const attempts = events.filter((e) => e.kind === "attempt");
+  const lines = events.map((e) => {
+    if (e.kind === "fix_start") return `Plan: ${PLAN[e.plan] || e.plan} for ${esc(e.service)}`;
+    if (e.kind === "tool_call") return `Reading: <code>${esc(e.name)}(${esc(argsText(e.input))})</code>`;
+    if (e.kind === "attempt_start") return `Attempt ${e.n}: ${esc(e.explanation)} Running the test in the sandbox.`;
+    if (e.kind === "attempt") return `<span class="${e.ok ? "ok" : "no"}">Attempt ${e.n} ${e.ok ? "verified" : "failed"}</span>`;
+    if (e.kind === "fallback" || e.kind === "error") return `<span class="no">${esc(e.text)}</span>`;
+    if (e.kind === "deploy_start") return "Merging the change and redeploying";
+    if (e.kind === "deployed") return "Deployed. Watching the error rate";
+    if (e.kind === "confirmed") return e.recovered ? `<span class="ok">Errors are back to normal</span>` : `<span class="no">Errors did not recover</span>`;
+    return null;
+  }).filter(Boolean);
+  const samples = events.filter((e) => e.kind === "confirm_sample");
+  void attempts; void last;
+  return `<div class="fix-head"><h2>${esc(title)}</h2><span class="fix-status s-proposing">Working<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span></span></div>
+    <ol class="fix-log">${lines.map((l) => `<li class="enter">${l}</li>`).join("")}</ol>${confirmHtml(samples)}`;
+}
+
+function followJob(id) {
+  stopLive();
+  const events = [];
+  const el = $("#fix-live") || $("#fix");
+  $(".approve")?.remove();
+  const title = state.job === "approve" ? "Deploying the fix" : "Writing a fix";
+  stream = new EventSource("/api/live");
+  stream.onmessage = (m) => {
+    const e = JSON.parse(m.data);
+    if (e.kind === "end") { stopLive(); refreshState().then(() => showRun(id, { keepScroll: true })); return; }
+    events.push(e);
+    if (el.isConnected) el.innerHTML = fixProgressHtml(events, title);
+  };
 }
 
 function emptyHtml(title, text) {

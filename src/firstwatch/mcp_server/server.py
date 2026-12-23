@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SHOP = (ROOT / "shop").resolve()
 
 PROMETHEUS = os.environ.get("FW_PROMETHEUS", "http://localhost:9090")
-JAEGER = os.environ.get("FW_JAEGER", "http://localhost:16686")
+JAEGER = os.environ.get("FW_JAEGER", "http://localhost:16686/jaeger/ui")  # Jaeger v2 query API (api/v3)
 OPENSEARCH = os.environ.get("FW_OPENSEARCH", "http://localhost:9200")
 
 # Span metrics produced by the collector's spanmetrics connector.
@@ -150,43 +150,74 @@ def query_metrics(promql: str, minutes: int = 15) -> str:
 
 # ---------------- traces ----------------
 
-def _span_error(span: dict) -> str | None:
-    tags = {t["key"]: t.get("value") for t in span.get("tags", [])}
-    if tags.get("error") is True or tags.get("otel.status_code") == "ERROR":
-        msg = tags.get("otel.status_description") or ""
-        for log in span.get("logs", []):
-            f = {x["key"]: x.get("value") for x in log.get("fields", [])}
-            msg = msg or f.get("exception.message", "")
-        return msg or "error (no message)"
-    return None
+def _attr(v: dict):
+    return next(iter(v.values()), None) if isinstance(v, dict) else v
+
+
+def _spans(resource_spans: list[dict]) -> list[dict]:
+    """Flatten OTLP JSON (Jaeger api/v3) into simple span dicts."""
+    out = []
+    for rs in resource_spans:
+        svc = next((_attr(a["value"]) for a in rs.get("resource", {}).get("attributes", [])
+                    if a["key"] == "service.name"), "?")
+        for ss in rs.get("scopeSpans", []):
+            for sp in ss.get("spans", []):
+                st = sp.get("status") or {}
+                err = None
+                if st.get("code") in (2, "STATUS_CODE_ERROR"):
+                    err = st.get("message") or ""
+                    for ev in sp.get("events", []):
+                        for a in ev.get("attributes", []):
+                            if a["key"] == "exception.message" and not err:
+                                err = str(_attr(a["value"]))
+                    err = err or "error (no message)"
+                out.append({"trace": sp["traceId"], "id": sp["spanId"], "parent": sp.get("parentSpanId", ""),
+                            "service": svc, "name": sp["name"], "start": int(sp["startTimeUnixNano"]),
+                            "ms": (int(sp["endTimeUnixNano"]) - int(sp["startTimeUnixNano"])) / 1e6, "error": err})
+    return out
+
+
+def _v3(path: str, params: dict | None = None) -> list[dict]:
+    r = http.get(f"{JAEGER}/api/v3/{path}", params=params)
+    if r.status_code == 404:
+        return []
+    r.raise_for_status()
+    return _spans((r.json().get("result") or {}).get("resourceSpans", []))
+
+
+def _iso(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
 @server.tool()
 def find_error_traces(service: str, minutes: int = 15, limit: int = 20) -> str:
     """Recent traces containing errors that pass through a service. Summarises where each
     trace failed (deepest failing span) and groups identical failures."""
-    end = int(time.time() * 1e6)
-    r = http.get(f"{JAEGER}/api/traces", params={
-        "service": service, "start": end - minutes * 60_000_000, "end": end,
-        "limit": limit, "tags": json.dumps({"error": "true"})})
-    r.raise_for_status()
-    traces = r.json().get("data", [])
+    end = time.time()
+    spans = _v3("traces", {"query.service_name": service, "query.start_time_min": _iso(end - minutes * 60),
+                           "query.start_time_max": _iso(end), "query.num_traces": 300})
+    traces: dict[str, list[dict]] = {}
+    for sp in spans:
+        traces.setdefault(sp["trace"], []).append(sp)
     groups: Counter = Counter()
     example: dict = {}
-    for t in traces:
-        procs = {k: v["serviceName"] for k, v in t["processes"].items()}
-        failing = [(s, _span_error(s)) for s in t["spans"] if _span_error(s)]
+    n_err = 0
+    for tid, sps in traces.items():
+        failing = [s for s in sps if s["error"]]
         if not failing:
             continue
-        # deepest failing span = one with most references chain; approximate by latest start
-        s, msg = max(failing, key=lambda x: x[0]["startTime"])
-        key = (procs.get(s["processID"], "?"), s["operationName"], msg[:200])
+        n_err += 1
+        # deepest failing span: a failing span none of whose children fail
+        parents = {s["parent"] for s in failing}
+        leaves = [s for s in failing if s["id"] not in parents] or failing
+        s = max(leaves, key=lambda x: x["start"])
+        key = (s["service"], s["name"], s["error"][:200])
         groups[key] += 1
-        example.setdefault(key, t["traceID"])
+        example.setdefault(key, tid)
     if not groups:
         return f"No error traces for {service} in the last {minutes}m ({len(traces)} traces scanned)."
-    out = [f"{sum(groups.values())} error traces through {service}, grouped by deepest failing span:"]
-    for (svc, op, msg), n in groups.most_common(10):
+    out = [f"{n_err} of {len(traces)} recent traces through {service} contain errors, grouped by deepest failing span:"]
+    for (svc, op, msg), n in groups.most_common(min(limit, 10)):
         out.append(f"- {n}x  service={svc} op={op} error={msg!r}  example_trace={example[(svc, op, msg)]}")
     return "\n".join(out)
 
@@ -194,28 +225,27 @@ def find_error_traces(service: str, minutes: int = 15, limit: int = 20) -> str:
 @server.tool()
 def get_trace(trace_id: str) -> str:
     """One trace as an indented span tree with service, operation, duration and errors."""
-    r = http.get(f"{JAEGER}/api/traces/{trace_id}")
-    r.raise_for_status()
-    t = r.json()["data"][0]
-    procs = {k: v["serviceName"] for k, v in t["processes"].items()}
-    spans = {s["spanID"]: s for s in t["spans"]}
+    if not re.fullmatch(r"[0-9a-fA-F]{16,32}", trace_id):
+        return "Invalid trace id."
+    spans = _v3(f"traces/{trace_id}")
+    if not spans:
+        return "Trace not found (it may have expired from memory)."
+    by_id = {s["id"]: s for s in spans}
     children: dict = {}
     roots = []
-    for s in t["spans"]:
-        parent = next((ref["spanID"] for ref in s.get("references", []) if ref["refType"] == "CHILD_OF"), None)
-        (children.setdefault(parent, []) if parent in spans else roots).append(s)
+    for s in spans:
+        (children.setdefault(s["parent"], []) if s["parent"] in by_id else roots).append(s)
     out: list[str] = []
 
     def walk(s: dict, depth: int) -> None:
         if len(out) > 60:
             return
-        err = _span_error(s)
-        out.append(f"{'  ' * depth}{procs.get(s['processID'])}: {s['operationName']} "
-                   f"{s['duration'] / 1000:.1f}ms" + (f"  ERROR: {err[:200]}" if err else ""))
-        for c in sorted(children.get(s["spanID"], []), key=lambda x: x["startTime"]):
+        out.append(f"{'  ' * depth}{s['service']}: {s['name']} {s['ms']:.1f}ms"
+                   + (f"  ERROR: {s['error'][:200]}" if s["error"] else ""))
+        for c in sorted(children.get(s["id"], []), key=lambda x: x["start"]):
             walk(c, depth + 1)
 
-    for root in roots:
+    for root in sorted(roots, key=lambda x: x["start"]):
         walk(root, 0)
     return "\n".join(out)
 

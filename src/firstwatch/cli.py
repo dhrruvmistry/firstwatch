@@ -61,6 +61,11 @@ def _print_event(kind: str, data: dict) -> None:
         console.print(f"  [{style}]{first}[/{style}]", markup=True, highlight=False)
     elif kind == "thought":
         console.print(f"[yellow]{data['text'].strip()[:1500]}[/yellow]")
+    elif kind == "attempt":
+        console.print(f"[{'green' if data['ok'] else 'red'}]{data['text'].splitlines()[0]}[/]")
+    elif kind == "confirm_sample":
+        fe = data["frontend"]
+        console.print(f"[dim]  recovery check {data['t']}s: storefront errors {'-' if fe is None else f'{fe:.1%}'}[/dim]")
     elif kind == "budget":
         console.print(f"[magenta]{data['text']}[/magenta]")
 
@@ -136,13 +141,25 @@ def dashboard(port: int = typer.Option(8000, help="Port to serve on."),
     uvicorn.run("firstwatch.dashboard.app:app", host=host, port=port, log_level="warning")
 
 
+def _wait_healthy(max_s: int = 420, extra_s: int = 90) -> None:
+    """Cool-down between scenarios so one fault's errors do not leak into the next investigation."""
+    from firstwatch.fixer.agent import _error_ratio
+    start, good = time.time(), 0
+    while time.time() - start < max_s and good < 2:
+        fe = _error_ratio("frontend")
+        good = good + 1 if fe is not None and fe < 0.02 else 0
+        time.sleep(20)
+    time.sleep(extra_s)
+
+
 @app.command("eval")
 def eval_(
     scenario_ids: list[str] = typer.Argument(None, help="Scenarios to run (default: all)."),
     settle: int = typer.Option(120, help="Seconds to let errors build up after the fault, before alerting."),
     alert: str = typer.Option(DEFAULT_ALERT, help="Alert text given to the agent."),
+    fix: bool = typer.Option(True, help="Also propose a fix, auto-approve it and check the shop recovers."),
 ) -> None:
-    """Score the agent: for each scenario reset, break, wait, investigate, score, reset."""
+    """Score the agent: for each scenario reset, break, wait, investigate, (fix), score, reset."""
     from firstwatch.agent.investigator import RUNS, investigate as run
     from firstwatch.scorer import score
 
@@ -151,6 +168,8 @@ def eval_(
     for sid in ids:
         console.rule(f"[bold]{sid}")
         injector.reset()
+        with console.status("Waiting for the shop to be healthy before the next fault..."):
+            _wait_healthy()
         with console.status(f"Injecting {sid}..."):
             injector.break_app(sid)
         with console.status(f"Letting errors build up for {settle}s..."):
@@ -167,30 +186,46 @@ def eval_(
             diag, stats = asyncio.run(run(alert, on_event=on_event))
             _print_diagnosis(diag, stats)
             sc = score(diag, gt)
-            rows.append({"scenario": sid, "run_id": run_id.get("id"), **sc.as_dict(), "confidence": diag.confidence,
+            fixed = fix_plan = fix_attempts = None
+            if fix:
+                from firstwatch.fixer import agent as fixer
+                f = asyncio.run(fixer.propose(run_id["id"], on_event=_print_event))
+                fix_plan, fix_attempts = f.plan, len(f.attempts)
+                console.print(f"[bold]Fix:[/bold] {f.plan}, {f.status}: {f.summary}")
+                if f.status == "proposed":
+                    f = asyncio.run(fixer.approve(run_id["id"], on_event=_print_event))
+                fixed = f.status == "recovered"
+                console.print(f"[bold]Recovered:[/bold] {fixed}")
+            rows.append({"scenario": sid, "run_id": run_id.get("id"), **sc.as_dict(),
+                         "fixed": fixed, "fix_plan": fix_plan, "fix_attempts": fix_attempts, "confidence": diag.confidence,
                          "tool_calls": stats.tool_calls, "seconds": round(stats.seconds),
                          "tokens": stats.input_tokens + stats.output_tokens,
                          "got": {"service": diag.root_cause_service, "category": diag.category,
                                  "commit": diag.culprit_commit, "action": diag.recommended_action},
                          "expected": gt})
         except Exception as e:  # one failed run should not stop the batch
-            console.print(f"[red]Run failed: {e}[/red]")
-            rows.append({"scenario": sid, "correct": False, "error": str(e), "expected": gt})
+            while isinstance(e, BaseExceptionGroup) and e.exceptions:  # unwrap anyio task groups
+                e = e.exceptions[0]
+            import traceback
+            console.print(f"[red]Run failed: {type(e).__name__}: {e}[/red]")
+            console.print("".join(traceback.format_exception(e)[-6:]), markup=False, highlight=False)
+            rows.append({"scenario": sid, "correct": False, "error": f"{type(e).__name__}: {e}", "expected": gt})
         finally:
             with console.status("Reverting..."):
                 injector.reset()
 
-    t = Table("Scenario", "Correct", "Service", "Category", "Culprit", "Action", "Conf", "Tools", "Time")
+    t = Table("Scenario", "Correct", "Service", "Category", "Culprit", "Action", "Fixed", "Conf", "Tools", "Time")
     yn = lambda b: "[green]✓" if b else "[red]✗"  # noqa: E731
     for r in rows:
         if "error" in r:
-            t.add_row(r["scenario"], yn(False), "", "", "", "", "", "", "[red]error")
+            t.add_row(r["scenario"], yn(False), "", "", "", "", "", "", "", "[red]error")
             continue
         t.add_row(r["scenario"], yn(r["correct"]), yn(r["service"]), yn(r["category"]), yn(r["culprit"]),
-                  yn(r["action"]), f"{r['confidence']:.0%}", str(r["tool_calls"]), f"{r['seconds']}s")
+                  yn(r["action"]), "-" if r["fixed"] is None else yn(r["fixed"]), f"{r['confidence']:.0%}", str(r["tool_calls"]), f"{r['seconds']}s")
     console.print(t)
     n = sum(r["correct"] for r in rows)
-    console.print(f"[bold]{n}/{len(rows)} correct[/bold]")
+    nf = sum(bool(r.get("fixed")) for r in rows)
+    console.print(f"[bold]{n}/{len(rows)} diagnosed correctly" + (f", {nf}/{len(rows)} fixed" if fix else "") + "[/bold]")
     RUNS.mkdir(exist_ok=True)
     out = RUNS / f"eval-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.write_text(json.dumps(rows, indent=2, default=str))

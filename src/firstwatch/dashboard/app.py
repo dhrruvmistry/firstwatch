@@ -158,8 +158,9 @@ async def error_rate(request: Request) -> JSONResponse:
     """Storefront error ratio over the last N minutes, for the chart at the top of the page."""
     minutes = min(int(request.query_params.get("minutes", "30")), 180)
     end = min(float(request.query_params.get("end", time.time())), time.time())
-    q = ("sum(rate(traces_span_metrics_calls_total{service_name='frontend',span_kind='SPAN_KIND_SERVER',"
-         "status_code='STATUS_CODE_ERROR'}[1m])) / sum(rate(traces_span_metrics_calls_total{"
+    # "or vector(0)": with no errors at all the error series does not exist, and x/nothing is empty
+    q = ("(sum(rate(traces_span_metrics_calls_total{service_name='frontend',span_kind='SPAN_KIND_SERVER',"
+         "status_code='STATUS_CODE_ERROR'}[1m])) or vector(0)) / sum(rate(traces_span_metrics_calls_total{"
          "service_name='frontend',span_kind='SPAN_KIND_SERVER'}[1m]))")
     try:
         async with httpx.AsyncClient(timeout=5) as c:

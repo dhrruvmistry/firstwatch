@@ -119,7 +119,7 @@ def error_rate_by_operation(service: str, window_minutes: int = 5) -> str:
 @server.tool()
 def error_timeline(service: str, minutes: int = 30) -> str:
     """Error rate of a service over time (1-minute rate), to find when errors started."""
-    q = (f"sum(rate({CALLS}{{service_name='{service}',status_code='STATUS_CODE_ERROR'}}[1m])) / "
+    q = (f"(sum(rate({CALLS}{{service_name='{service}',status_code='STATUS_CODE_ERROR'}}[1m])) or vector(0)) / "
          f"sum(rate({CALLS}{{service_name='{service}'}}[1m]))")
     res = _prom_range(q, minutes, points=20)
     if not res:

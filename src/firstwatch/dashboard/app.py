@@ -24,6 +24,16 @@ from starlette.staticfiles import StaticFiles
 from firstwatch.injector import core as injector
 
 STATIC = Path(__file__).parent / "static"
+
+
+class FreshFiles(StaticFiles):
+    """Makes the browser ask whether a file changed, so it never mixes old styles with a new page."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
 RUNS = Path(os.environ.get("FW_RUNS_DIR", injector.ROOT / "runs"))
 PROMETHEUS = os.environ.get("FW_PROMETHEUS", "http://localhost:9090")
 
@@ -342,5 +352,5 @@ app = Starlette(routes=[
     Route("/api/live", live_stream),
     Route("/api/error-rate", error_rate),
     Route("/api/services", services),
-    Mount("/static", StaticFiles(directory=STATIC), name="static"),
+    Mount("/static", FreshFiles(directory=STATIC), name="static"),
 ])

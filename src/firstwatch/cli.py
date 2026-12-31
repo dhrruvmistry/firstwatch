@@ -211,6 +211,8 @@ def validate(
 @app.command()
 def export(out: str = typer.Option("site", help="Folder to write the static replay site to.")) -> None:
     """Write a static replay of recorded incidents and results (for GitHub Pages, no server)."""
+    import hashlib
+    import re
     import shutil
     from pathlib import Path
     from firstwatch.dashboard import app as dash
@@ -225,6 +227,12 @@ def export(out: str = typer.Option("site", help="Folder to write the static repl
     html = (dash.STATIC / "index.html").read_text()
     html = html.replace('href="/static/', 'href="static/').replace('src="/static/', 'src="static/')
     html = html.replace('<html lang="en">', '<html lang="en" data-static="1">')
+    # version every style and script link, so a browser never pairs a new page with an old cached file
+    files = sorted((dest / "static").iterdir())
+    version = hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()[:10]
+    html = re.sub(r'(static/[\w-]+\.(?:css|js))"', rf'\1?v={version}"', html)
+    for f in (dest / "static").glob("*.js"):
+        f.write_text(re.sub(r'(from "\./[\w-]+\.js)"', rf'\1?v={version}"', f.read_text()))
     (dest / "index.html").write_text(html)
     (dest / ".nojekyll").write_text("")
 

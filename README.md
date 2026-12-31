@@ -121,7 +121,8 @@ Requirements: Docker (OrbStack or Docker Desktop), [uv](https://docs.astral.sh/u
 
 ```bash
 git clone https://github.com/open-telemetry/opentelemetry-demo shop
-(cd shop && git init -q && git add -A && git commit -qm "Initial import")   # the shop is its own repo
+(cd shop && git checkout -q a361d00 && rm -rf .git \
+  && git init -q && git add -A && git commit -qm "Initial import")   # the tested version, as its own repo
 uv sync
 printf 'FW_PROVIDER=gemini\nGEMINI_API_KEY=your-free-key\n' > .env       # git-ignored
 uv run firstwatch check          # which free models answer and can call tools

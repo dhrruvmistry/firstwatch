@@ -37,6 +37,13 @@ http = httpx.Client(timeout=20)
 
 # ---------------- helpers ----------------
 
+def _clip(minutes: float) -> int:
+    """Limit a look-back to FW_SINCE (epoch seconds) when it is set. The evaluation sets it to the
+    moment the shop was healthy again, so evidence of the previous fault cannot leak into this one."""
+    since = float(os.environ.get("FW_SINCE") or 0)
+    return max(3, min(int(minutes), int((time.time() - since) / 60))) if since else int(minutes)
+
+
 def _prom(query: str) -> list[dict]:
     r = http.get(f"{PROMETHEUS}/api/v1/query", params={"query": query})
     r.raise_for_status()
@@ -44,6 +51,7 @@ def _prom(query: str) -> list[dict]:
 
 
 def _prom_range(query: str, minutes: int, points: int = 12) -> list[dict]:
+    minutes = _clip(minutes)
     end = time.time()
     start = end - minutes * 60
     step = max(15, int(minutes * 60 / points))
@@ -80,7 +88,7 @@ def _ago(ts: float) -> str:
 def service_health(window_minutes: int = 5) -> str:
     """Error rate, request rate and p95 latency for every service over the last window.
     Start here to see what is unhealthy."""
-    w = f"{max(3, window_minutes)}m"  # metrics arrive about once a minute; shorter windows are empty
+    w = f"{max(3, _clip(window_minutes))}m"  # metrics arrive about once a minute; shorter windows are empty
     total = _prom(f"sum by (service_name) (rate({CALLS}{{span_kind='SPAN_KIND_SERVER'}}[{w}]))")
     errs = _prom(f"sum by (service_name) (rate({CALLS}{{span_kind='SPAN_KIND_SERVER',"
                  f"status_code='STATUS_CODE_ERROR'}}[{w}]))")
@@ -108,7 +116,7 @@ def service_health(window_minutes: int = 5) -> str:
 @server.tool()
 def error_rate_by_operation(service: str, window_minutes: int = 5) -> str:
     """Error rate per span/operation for one service, to see which endpoints fail."""
-    w = f"{max(3, window_minutes)}m"  # metrics arrive about once a minute; shorter windows are empty
+    w = f"{max(3, _clip(window_minutes))}m"  # metrics arrive about once a minute; shorter windows are empty
     sel = f"service_name='{service}'"
     total = _prom(f"sum by (span_name) (rate({CALLS}{{{sel}}}[{w}]))")
     errs = _prom(f"sum by (span_name) (rate({CALLS}{{{sel},status_code='STATUS_CODE_ERROR'}}[{w}]))")
@@ -179,6 +187,9 @@ def _spans(resource_spans: list[dict]) -> list[dict]:
 
 def _v3(path: str, params: dict | None = None) -> list[dict]:
     r = http.get(f"{JAEGER}/api/v3/{path}", params=params)
+    if r.status_code >= 500:  # a big first search can fail while Jaeger is busy; the next one works
+        time.sleep(3)
+        r = http.get(f"{JAEGER}/api/v3/{path}", params=params)
     if r.status_code == 404:
         return []
     r.raise_for_status()
@@ -193,6 +204,7 @@ def _iso(ts: float) -> str:
 def find_error_traces(service: str, minutes: int = 15, limit: int = 20) -> str:
     """Recent traces containing errors that pass through a service. Summarises where each
     trace failed (deepest failing span) and groups identical failures."""
+    minutes = _clip(minutes)
     end = time.time()
     spans = _v3("traces", {"query.service_name": service, "query.start_time_min": _iso(end - minutes * 60),
                            "query.start_time_max": _iso(end), "query.num_traces": 300})
@@ -257,6 +269,7 @@ def search_logs(service: str = "", text: str = "", severity: str = "", minutes: 
                 limit: int = 200) -> str:
     """Search application logs. Filters are optional: service name, free text, severity
     (e.g. ERROR, WARN). Identical messages are grouped with counts and first/last seen."""
+    minutes = _clip(minutes)
     must: list[dict] = [{"range": {"@timestamp": {"gte": f"now-{minutes}m"}}}]
     if service:
         must.append({"term": {"resource.service.name": service}})
@@ -382,7 +395,8 @@ def container_logs(service: str, lines: int = 50) -> str:
     it can ship logs)."""
     if not re.fullmatch(r"[a-z0-9-]+", service):
         return "Invalid service name."
-    res = subprocess.run(["docker", "logs", "--tail", str(min(lines, 200)), service],
+    since = ["--since", str(int(float(os.environ["FW_SINCE"])))] if os.environ.get("FW_SINCE") else []
+    res = subprocess.run(["docker", "logs", *since, "--tail", str(min(lines, 200)), service],
                          capture_output=True, text=True)
     return ((res.stdout or "") + (res.stderr or "")).strip()[-8000:] or "(no output)"
 

@@ -1,0 +1,11 @@
+# Loaded last by the shop's OpenTelemetry collector (see compose.firstwatch.yaml).
+#
+# By default the span_metrics connector keeps separate counters for every full set of
+# resource attributes, which includes container.id and host.name. Prometheus only stores
+# service.name, so after a container is recreated its old, frozen counter and its new one
+# land on the same series and the old one wins: the service looks like it has no traffic.
+# Keying on the service alone keeps one counter that carries on across restarts.
+connectors:
+  span_metrics:
+    resource_metrics_key_attributes:
+      - service.name

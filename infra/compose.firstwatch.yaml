@@ -15,3 +15,7 @@ services:
   opensearch:
     ports:
       - "9200:9200"
+  # keep request/error rates correct after a container is recreated
+  otel-collector:
+    volumes:
+      - ../infra/otelcol-firstwatch.yml:/etc/otelcol-config-extras.yml

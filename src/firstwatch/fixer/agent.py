@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import os
 import re
 import shutil
 import subprocess
@@ -299,6 +301,16 @@ async def _write_patch(fix: Fix, diag: dict, on_event: Event) -> Attempt | None:
 
 # ---------------- the pull request ----------------
 
+def _services_using_change(old_env: Path, new_env: Path) -> list[str]:
+    """Services whose resolved compose settings differ between two .env files."""
+    def resolved(env_file: Path) -> dict:
+        r = subprocess.run([str(injector.SHOP_SH), "config", "--format", "json"], capture_output=True, text=True,
+                           check=True, env={**os.environ, "FW_ENV_FILE": str(env_file)})
+        return json.loads(r.stdout)["services"]
+    before, after = resolved(old_env), resolved(new_env)
+    return sorted(s for s in after if after[s] != before.get(s))
+
+
 def _make_branch(fix: Fix, files: dict[str, str] | None, revert: str | None, message: str) -> None:
     WORKTREES.mkdir(parents=True, exist_ok=True)
     wt = WORKTREES / fix.run_id
@@ -324,6 +336,9 @@ def _make_branch(fix: Fix, files: dict[str, str] | None, revert: str | None, mes
             _git(*ident, "commit", "-q", "-m", message, cwd=wt)
         fix.commit = _git("rev-parse", "--short", "HEAD", cwd=wt)
         fix.diff = _git("show", "--format=", "--patch", "HEAD", cwd=wt)[:20000]
+        if ".env" in _git("show", "--name-only", "--format=", "HEAD", cwd=wt).splitlines():
+            # a shared setting can be used by several services: all of them need the new value
+            fix.deploy = _services_using_change(SHOP / ".env", wt / ".env") or fix.deploy
     finally:
         _git("worktree", "remove", "--force", str(wt))
 
@@ -399,7 +414,8 @@ def _error_ratio(service: str) -> float | None:
          f"or vector(0)) / sum(rate({tools.CALLS}{{service_name='{service}',span_kind='SPAN_KIND_SERVER'}}[2m]))")
     try:
         res = httpx.get(f"{tools.PROMETHEUS}/api/v1/query", params={"query": q}, timeout=10).json()["data"]["result"]
-        return float(res[0]["value"][1]) if res else None
+        v = float(res[0]["value"][1]) if res else math.nan
+        return None if math.isnan(v) else v  # no traffic yet gives 0/0, which is "unknown", not an error
     except Exception:
         return None
 
@@ -420,7 +436,8 @@ def _confirm(fix: Fix, on_event: Event, timeout_s: int = 480) -> None:
         s = {"t": round(time.time() - start), "frontend": fe, "service": svc, "running": up}
         samples.append(s)
         on_event("confirm_sample", s)
-        ok = up and (fe is None or fe < 0.05) and (svc is None or svc < 0.05)
+        # no storefront numbers yet (it may have just restarted) is not proof of recovery: keep waiting
+        ok = up and fe is not None and fe < 0.05 and (svc is None or svc < 0.05)
         good = good + 1 if ok else 0
         if good >= 2:
             break
@@ -433,7 +450,14 @@ def _confirm(fix: Fix, on_event: Event, timeout_s: int = 480) -> None:
 async def _report(fix: Fix, run: dict) -> str:
     client = LLM()
     d = run["diagnosis"]
-    facts = {"alert": run["alert"], "investigation_started": time.strftime("%H:%M", time.localtime(run["started_at"])),
+    utc = lambda t: time.strftime("%H:%M:%S UTC", time.gmtime(t))  # noqa: E731
+    done = time.time()
+    facts = {"alert": run["alert"],
+             "timeline": {"errors first seen (the agent's own estimate)": d["started_at"],
+                          "investigation started": utc(run["started_at"]),
+                          "cause found": utc(run["started_at"] + run["stats"]["seconds"]),
+                          "fix deployed": utc(done - fix.confirm.get("seconds", 0)),
+                          "recovery confirmed" if fix.confirm.get("recovered") else "gave up waiting for recovery": utc(done)},
              "diagnosis": {k: d[k] for k in ("summary", "symptom", "root_cause_service", "category", "culprit_commit",
                                              "culprit_detail", "started_at", "confidence")},
              "fix": {"plan": fix.plan, "summary": fix.summary, "commit": fix.commit, "attempts": len(fix.attempts)},
@@ -442,7 +466,7 @@ async def _report(fix: Fix, run: dict) -> str:
         {"role": "system", "content": "You write short, factual incident reports for an engineering team. Plain "
                                       "markdown, no preamble. Sections: Summary (2 sentences), Impact, Timeline "
                                       "(bullets), Root cause, Resolution, Follow-ups (2-3 bullets). Use only the "
-                                      "facts given; say 'unknown' rather than inventing details."},
+                                      "facts given and copy the timeline times exactly; say 'unknown' rather than inventing details."},
         {"role": "user", "content": json.dumps(facts, indent=2, default=str)}])
     return inv._clean(resp.choices[0].message.content)
 

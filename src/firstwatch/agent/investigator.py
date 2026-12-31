@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable
 
 from mcp import ClientSession
-from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.client.stdio import StdioServerParameters, get_default_environment, stdio_client
 from pydantic import ValidationError
 
 import firstwatch.config  # noqa: F401  (loads .env before the settings below are read)
@@ -33,6 +33,7 @@ RUNS = ROOT / "runs"
 PROVIDER = os.environ.get("FW_PROVIDER", "ollama")
 
 MAX_TOOL_CALLS = int(os.environ.get("FW_MAX_TOOL_CALLS", "25"))
+MAX_LINE, MAX_RESULT = 600, 16000  # characters of one tool result shown to the model
 MAX_TOKENS_TOTAL = int(os.environ.get("FW_MAX_TOKENS", "400000"))
 CONFIDENCE_THRESHOLD = float(os.environ.get("FW_CONFIDENCE_THRESHOLD", "0.7"))
 TEMPERATURE = float(os.environ.get("FW_TEMPERATURE", "0.2"))
@@ -48,14 +49,19 @@ git history and code, running container state and container environment variable
 Method:
 1. Triage: call service_health to see which services are unhealthy and how badly. Also call \
 list_containers: a service that is not running sends no metrics at all, so it will not show \
-up as unhealthy in service_health.
+up as unhealthy in service_health. If a service other services call is stopped, that is the \
+root cause unless a change made it stop: callers then fail with "connection refused" or "no \
+such host" (Docker drops the name of a stopped container), which does not mean their address \
+setting is wrong. The fix is to restart it, even if you cannot tell who or what stopped it.
 2. Investigate, following the failure to its source: error traces show where requests die \
 (a frontend error is often a symptom of a deeper service); logs give the error text; \
 error_timeline shows when it started; then check what changed around that time: commits \
 (list_commits, get_diff), config (get_service_config) and container state (list_containers).
 3. Hypothesise: keep several candidate causes and actively look for evidence that would \
 rule each one out. A recent commit is not guilty just because it is recent: check that it \
-touches the failing service and code path, and that its timing matches the error onset.
+touches the failing service and code path, and that its timing matches the error onset. If \
+errors have eased off by the time you look, do not assume the problem is over: check for \
+restarts, and for recent changes that would make it come back, such as memory that only grows.
 4. Stop investigating when the evidence points to one cause and the alternatives are ruled \
 out, or when more tool calls would not change your conclusion.
 
@@ -104,7 +110,10 @@ def _noop(kind: str, data: dict) -> None:
 
 def _tool_text(result) -> str:
     parts = [getattr(c, "text", "") for c in result.content]
-    return "\n".join(p for p in parts if p) or "(empty result)"
+    text = "\n".join(p for p in parts if p) or "(empty result)"
+    # one minified file or huge log line must not eat the whole token budget
+    text = "\n".join(ln if len(ln) <= MAX_LINE else ln[:MAX_LINE] + " ...(line cut)" for ln in text.splitlines())
+    return text if len(text) <= MAX_RESULT else text[:MAX_RESULT] + "\n...(result cut, narrow the query)"
 
 
 _THINK = re.compile(r"<think>.*?</think>", re.S)
@@ -145,7 +154,8 @@ async def investigate(alert: str, on_event: Event = _noop) -> tuple[Diagnosis, R
         forward(kind, data)
 
     params = StdioServerParameters(command=sys.executable,
-                                   args=["-m", "firstwatch.mcp_server.server"], cwd=str(ROOT))
+                                   args=["-m", "firstwatch.mcp_server.server"], cwd=str(ROOT),
+                                   env={**get_default_environment(), **{k: v for k, v in os.environ.items() if k.startswith("FW_")}})
 
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as mcp:

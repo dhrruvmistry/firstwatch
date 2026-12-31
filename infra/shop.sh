@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 compose() {
   docker compose --project-name firstwatch --project-directory "$ROOT/shop" \
-    --env-file "$ROOT/shop/.env" \
+    --env-file "${FW_ENV_FILE:-$ROOT/shop/.env}" \
     -f "$ROOT/shop/compose.yaml" -f "$ROOT/shop/compose.observability.yaml" \
     -f "$ROOT/infra/compose.firstwatch.yaml" "$@"
 }

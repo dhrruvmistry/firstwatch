@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,7 +43,8 @@ SANDBOXES: dict[str, Sandbox] = {
         image="firstwatch/payment:local", src_dir="src/payment", app_dir="/usr/src/app",
         files="*.js", test_name="fw_test.js", command=("fw_test.js",), language="JavaScript (Node.js, CommonJS)",
         test_hint=("require('./charge') gives { charge }; `await charge(request)` resolves or throws. "
-                   "Use node:assert. Exit 0 on pass, 1 on fail (wrap in an async IIFE with .catch). "
+                   "Use node:assert. Call process.exit(0) once every assertion has passed and process.exit(1) on failure "
+                   "(async IIFE with .catch): the service keeps background timers alive, so a test that just returns hangs. "
                    "No test framework is installed. Network is disabled, so feature flags use defaults."),
     ),
 }
@@ -54,12 +56,15 @@ class TestRun:
     output: str
 
 
-def _run(cmd: list[str], timeout: int = 90) -> tuple[int, str]:
+def _run(cmd: list[str], timeout: int = 90, name: str = "") -> tuple[int, str]:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return r.returncode, (r.stdout + r.stderr)[-4000:]
     except subprocess.TimeoutExpired:
-        return 124, f"Timed out after {timeout}s."
+        if name:  # killing the docker client does not stop the container
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        return 124, (f"Timed out after {timeout}s: the test never exited. "
+                     "Call process.exit(0) after the last assertion and process.exit(1) on failure.")
 
 
 def run_code_test(service: str, files: dict[str, str], test_code: str) -> TestRun:
@@ -74,8 +79,9 @@ def run_code_test(service: str, files: dict[str, str], test_code: str) -> TestRu
             mounts += ["-v", f"{tmpd / name}:{sb.app_dir}/{name}:ro"]
         (tmpd / sb.test_name).write_text(test_code)
         mounts += ["-v", f"{tmpd / sb.test_name}:{sb.app_dir}/{sb.test_name}:ro"]
-        code, out = _run(["docker", "run", "--rm", "--network", "none", "--memory", "512m",
-                          "--cpus", "1", *mounts, sb.image, *sb.command])
+        name = f"fw-sandbox-{uuid.uuid4().hex[:10]}"
+        code, out = _run(["docker", "run", "--rm", "--name", name, "--network", "none", "--memory", "512m",
+                          "--cpus", "1", *mounts, sb.image, *sb.command], name=name)
     return TestRun(passed=code == 0, output=out.strip() or f"(exit {code}, no output)")
 
 

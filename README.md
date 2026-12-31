@@ -8,7 +8,26 @@ a 16-service online store with real metrics, traces and logs. **Everything runs 
 models, with a local Ollama model as the fallback, and no paid services.
 
 <!-- results:start -->
-Results are on the dashboard's Results page, and in `runs/eval-*.json` after `firstwatch eval`.
+## Results
+
+First full run, 30 and 31 December 2026: 50 scenarios, each scored once.
+
+| | FirstWatch | Simple rule |
+|---|---|---|
+| Right diagnosis | **46 of 50** | 46 of 50 |
+| Right diagnosis on the 9 hard scenarios | **9 of 9** | 9 of 9 |
+| Fixed, with recovery confirmed | **43 of 50** | does not fix |
+
+- **How sure the "fixed" number is:** in 38 of the 43, a service was failing more than 5% of its requests before the
+  fix and under 5% after it. The other 5 got the right fix, but the fault never caused enough errors to measure a drop.
+- **Time to a diagnosis:** 37 seconds at the median. **Cost:** nothing, on free Gemini models.
+- **On diagnosis alone, it ties with a simple rule.** Most scenarios have one obvious suspect: a stopped container
+  or a fresh commit. They miss different ones: the agent got 4 that the rule missed, and the rule got 4 that the
+  agent missed. What the agent adds is the evidence, a tested fix and a check that the shop recovered.
+- **The 7 it did not fix:** in 3 it corrected a shared setting but restarted only one of the services using it. In
+  2 it blamed a setting when a service was simply stopped. In 1 it found the stopped service but handed over to a
+  human. In 1 it missed a slow memory leak because errors had eased off when it looked.
+- Two scenarios first stopped with no answer when the free AI quota ran out, and were run again the next day.
 <!-- results:end -->
 
 ## One incident, start to finish
@@ -40,8 +59,22 @@ Results are on the dashboard's Results page, and in `runs/eval-*.json` after `fi
 | Memory leak | 4 | Code fix, then restart |
 | Crashed or unreachable service | 15 | Restart |
 
-There are 50 scenarios in all. Nine are **hard**: decoy commits land just before the real fault, to punish
-"blame the latest commit" reasoning.
+There are 50 scenarios in all. Nine are **hard**: unrelated decoy commits land just before the real fault. The
+fault is still the newest change, so "blame the latest commit" gets these right too. Decoys that land after the
+fault would be a tougher test, and are the next thing to add.
+
+## How it is scored
+
+- **Right** means all three match the hidden answer: the service at fault, the culprit commit (or that there
+  was none), and a suitable action. A confident wrong guess counts as a miss.
+- **Fixed** means the error rates recovered after the fix was deployed, and that fix was on the right service
+  and of a kind that suits the real fault. Quiet metrics alone do not count.
+- **Every scenario starts clean.** The shop has to be healthy first, and the agent's tools cannot see anything
+  from before that point, so one fault's evidence cannot leak into the next.
+- **The simple rule** gets the same broken shop, just before the agent. It blames whatever is stopped, then
+  the latest commit, then the service with the most errors.
+- In the evaluation, the alert is raised two minutes after the fault, even if the storefront as a whole is still under 5%.
+- In the evaluation, fixes are approved automatically. In normal use a person has to approve them.
 
 ## Architecture
 
@@ -124,4 +157,5 @@ Optional: `infra/ollama/setup.sh` installs the local fallback model (Qwen3 8B, a
 
 - It is built for this one shop. Pointing it at another system means new tools and sandboxes.
 - Code fixes are sandboxed for the payment service (Node.js); other services fall back to rollback.
-- Free-tier rate limits make a full 50-scenario evaluation take a few hours.
+- A full 50-scenario evaluation takes about 12 hours: each one waits for errors to build up, for the fix to
+  recover, and for the shop to settle before the next.

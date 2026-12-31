@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 
 import logging
@@ -151,11 +152,15 @@ def dashboard(port: int = typer.Option(8000, help="Port to serve on."),
 def _wait_healthy(max_s: int = 420, extra_s: int = 90) -> None:
     """Cool-down between scenarios so one fault's errors do not leak into the next investigation."""
     from firstwatch.fixer.agent import _error_ratio
+    os.environ.pop("FW_SINCE", None)
     start, good = time.time(), 0
-    while time.time() - start < max_s and good < 2:
+    # at least 100s, so the last fault is out of every 5-minute window by the time the next alert fires
+    while time.time() - start < max_s and (good < 2 or time.time() - start < 100):
         fe = _error_ratio("frontend")
         good = good + 1 if fe is not None and fe < 0.02 else 0
         time.sleep(20)
+    os.environ["FW_SINCE"] = str(time.time())  # the agent's tools see nothing older than this
+    injector._psql("SELECT pg_stat_statements_reset();", stop_on_error=False)
     time.sleep(extra_s)
 
 
@@ -225,7 +230,9 @@ def export(out: str = typer.Option("site", help="Folder to write the static repl
 
     client = TestClient(dash.app)
     get = lambda path: client.get(path).json()  # noqa: E731
-    runs = get("/api/runs")
+    results = get("/api/results")
+    scored = {r.get("run_id") for r in results["rows"]}
+    runs = [r for r in get("/api/runs") if r["id"] in scored]  # the published score's own runs, not later retests
     (dest / "data" / "runs.json").write_text(json.dumps(runs))
     for r in runs:
         run = get(f"/api/runs/{r['id']}")
@@ -235,10 +242,10 @@ def export(out: str = typer.Option("site", help="Folder to write the static repl
         end = min(max(run["started_at"] + run["stats"]["seconds"] + 300, fix_end + 60), time.time())
         (dest / "data" / "trace" / f"{r['id']}.json").write_text(json.dumps(get(f"/api/error-rate?minutes=30&end={end}")))
     (dest / "data" / "trace" / "latest.json").write_text(json.dumps(get("/api/error-rate?minutes=30")))
-    (dest / "data" / "results.json").write_text(json.dumps(get("/api/results")))
+    (dest / "data" / "results.json").write_text(json.dumps(results))
     (dest / "data" / "services.json").write_text(json.dumps(get("/api/services")))
     (dest / "data" / "state.json").write_text(json.dumps({"fault_active": False, "investigating": False, "busy": False}))
-    console.print(f"Exported {len(runs)} incidents to {dest}. Preview: python3 -m http.server -d {out} 8080")
+    console.print(f"Exported {len(runs)} incidents to {dest}. Preview: python3 -m http.server -d {out} 8090")
 
 
 @app.command("eval")
@@ -249,13 +256,14 @@ def eval_(
     fix: bool = typer.Option(True, help="Also propose a fix, auto-approve it and check the shop recovers."),
     match: str = typer.Option("", help="Only scenarios whose id contains this text."),
     skip_done: bool = typer.Option(False, help="Skip scenarios already scored in an earlier eval file."),
+    retest: bool = typer.Option(False, help="Save as runs/retest-*.json, which never changes the published score."),
     only_visible: bool = typer.Option(True, help="Skip scenarios that `firstwatch validate` found invisible."),
 ) -> None:
     """Score the agent: for each scenario reset, break, wait, investigate, (fix), score, reset.
     The rule-based baseline is scored on the same broken shop, just before the agent."""
     from firstwatch import baseline
     from firstwatch.agent.investigator import RUNS, investigate as run
-    from firstwatch.scorer import score
+    from firstwatch.scorer import ACCEPTABLE_ACTIONS, score
 
     ids = [i for i in (scenario_ids or injector.list_scenarios()) if match in i]
     if only_visible and VALIDATION.is_file():
@@ -269,6 +277,7 @@ def eval_(
         ids = [i for i in ids if i not in done]
     console.print(f"[bold]{len(ids)} scenarios[/bold]")
     started_tag = time.strftime("%Y%m%d-%H%M%S")
+    out_path = RUNS / f"{'retest' if retest else 'eval'}-{started_tag}.json"
     rows = []
     for sid in ids:
         console.rule(f"[bold]{sid}")
@@ -300,6 +309,7 @@ def eval_(
         try:
             diag, stats = asyncio.run(run(sc_alert, on_event=on_event))
             _print_diagnosis(diag, stats)
+            diagnose_seconds = round(stats.seconds)  # the clock keeps running while the fix is made
             sc = score(diag, gt)
             fixed = fix_plan = fix_attempts = None
             if fix:
@@ -309,12 +319,13 @@ def eval_(
                 console.print(f"[bold]Fix:[/bold] {f.plan}, {f.status}: {f.summary}")
                 if f.status == "proposed":
                     f = asyncio.run(fixer.approve(run_id["id"], on_event=_print_event))
-                fixed = f.status == "recovered"
+                # quiet storefront metrics are not enough: the fix must also suit the real fault
+                fixed = f.status == "recovered" and sc.service and f.plan in ACCEPTABLE_ACTIONS[gt["fix_type"]]
                 console.print(f"[bold]Recovered:[/bold] {fixed}")
             rows.append({"scenario": sid, "run_id": run_id.get("id"), **base_row,
                          "category_expected": gt.get("category"), **sc.as_dict(),
                          "fixed": fixed, "fix_plan": fix_plan, "fix_attempts": fix_attempts, "confidence": diag.confidence,
-                         "tool_calls": stats.tool_calls, "seconds": round(stats.seconds),
+                         "tool_calls": stats.tool_calls, "seconds": diagnose_seconds,
                          "tokens": stats.input_tokens + stats.output_tokens,
                          "got": {"service": diag.root_cause_service, "category": diag.category,
                                  "commit": diag.culprit_commit, "action": diag.recommended_action},
@@ -332,7 +343,6 @@ def eval_(
                 injector.reset()
         # save after every scenario so a long run can stop and resume (--skip-done)
         RUNS.mkdir(exist_ok=True)
-        out_path = RUNS / f"eval-{started_tag}.json"
         out_path.write_text(json.dumps(rows, indent=2, default=str))
 
     t = Table("Scenario", "Correct", "Service", "Category", "Culprit", "Action", "Fixed", "Conf", "Tools", "Time")
@@ -349,7 +359,7 @@ def eval_(
     console.print(f"[bold]{n}/{len(rows)} diagnosed correctly" + (f", {nf}/{len(rows)} fixed" if fix else "") + "[/bold]")
     nb = sum(bool(r.get("baseline_correct")) for r in rows)
     console.print(f"[bold]baseline: {nb}/{len(rows)} diagnosed correctly[/bold]")
-    console.print(f"[dim]saved {RUNS / f'eval-{started_tag}.json'}[/dim]")
+    console.print(f"[dim]saved {out_path}[/dim]")
 
 
 if __name__ == "__main__":

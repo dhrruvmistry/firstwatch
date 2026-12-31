@@ -89,14 +89,14 @@ busy = asyncio.Lock()  # break/reset redeploy containers; one at a time
 
 
 def _json_file(p: Path) -> dict | list:
-    return json.loads(p.read_text())
+    return json.loads(p.read_text(), parse_constant=lambda _: None)  # NaN is not valid JSON for browsers
 
 
 # ---------- runs & results ----------
 
 async def runs(_: Request) -> JSONResponse:
     out = []
-    for p in sorted(RUNS.glob("2*.json"), reverse=True)[:100]:
+    for p in sorted(RUNS.glob("2*.json"), reverse=True)[:400]:
         if "." in p.stem:  # 2026...fix.json belongs to its run
             continue
         d = _json_file(p)
@@ -174,7 +174,13 @@ def results_data() -> dict:
             library[sid] = {"category": sc.category, "difficulty": sc.difficulty, "description": sc.description}
         except Exception:
             pass
-    rows = [{**library.get(sid, {}), **r} for sid, r in sorted(latest.items())]
+    rows = []
+    for sid, r in sorted(latest.items()):
+        row = {**r, **library.get(sid, {})}  # the scored row has its own true/false "category"
+        rec = RUNS / f"{r.get('run_id')}.json"
+        if rec.is_file():
+            row["seconds"] = round(_json_file(rec)["stats"]["seconds"])
+        rows.append(row)
     done = [r for r in rows if "error" not in r]
 
     def rate(rs: list[dict], key: str) -> float | None:

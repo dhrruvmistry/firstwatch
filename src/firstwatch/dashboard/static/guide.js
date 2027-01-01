@@ -52,14 +52,24 @@ const questions = (isStatic) => [
 ];
 
 export function showGuide(view, { isStatic }) {
+  const files = isStatic ? "static/" : "/static/";
   view.innerHTML = `<div class="bento guide">
     <section class="tile inv t-signal" id="signal"><canvas role="img" aria-label="Fixed"></canvas><p class="say">When an online shop breaks, FirstWatch finds out why and fixes it.</p></section>
     <section class="tile g-intro"><h1 class="statement s">An AI that does the first job of an on-call engineer.</h1>
-      <p>Here is one real failure from our tests, from start to finish.</p></section>
+      <div><p>Here is one real failure from our tests, from start to finish.</p><button class="btn solid" type="button" id="g-watch">Watch the film</button></div></section>
     ${steps.map(([title, text, pic], i) => `<section class="tile g-step${i === 0 || i === 5 ? " inv" : ""}"><h2 class="statement s">${i + 1}. ${title}</h2><p>${text}</p>${pic}</section>`).join("")}
+    <section class="tile inv g-film" id="film"><h2 class="statement s">Watch it happen</h2><p>A real break and a real fix, filmed on the live version. The waiting is sped up.</p>
+      <video controls playsinline preload="none" poster="${files}film.jpg" src="${files}film.mp4" aria-label="Film of FirstWatch finding and fixing a failure. All the words are on screen."></video></section>
     ${questions(isStatic).map(([q, a, link]) => `<section class="tile g-q"><h2>${q}</h2><p>${a}</p>${link ? `<a class="btn" href="${link[0]}">${link[1]}</a>` : ""}</section>`).join("")}
   </div>`;
   view.querySelectorAll(".g-step")[5].insertAdjacentHTML("beforeend", `<a class="btn" href="#/runs/${RUN}">See the full record</a>`);
+
+  view.querySelector("#g-watch").addEventListener("click", () => {
+    const film = view.querySelector("video");
+    film.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    film.focus({ preventScroll: true });
+    film.play().catch(() => {}); // the browser may want a second press
+  });
 
   // the page opens broken, then settles on fixed, once
   const canvas = view.querySelector("canvas"), signal = canvas.signal = new Signal(canvas);

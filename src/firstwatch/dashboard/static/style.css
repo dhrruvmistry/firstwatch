@@ -416,6 +416,11 @@ tr.link:hover td { background: var(--ink); color: var(--on); }
 
 .g-intro { grid-column: span 4; display: flex; flex-direction: column; justify-content: space-between; gap: 1.5rem; }
 .guide .tile > p:not(.say) { color: var(--ink); font-size: 1.2rem; line-height: 1.45; text-wrap: pretty; }
+.g-intro p { font-size: 1.2rem; line-height: 1.45; }
+.g-intro .btn { margin-top: 1.1rem; }
+.g-film { grid-column: 1 / -1; }
+.g-film > p { margin-top: 0.6rem; }
+.g-film video { display: block; width: 100%; aspect-ratio: 16 / 9; margin-top: 1.5rem; border-radius: 14px; background: #fff; }
 .g-step { grid-column: span 4; min-height: 27rem; display: flex; flex-direction: column; }
 .g-step > p { margin-top: 0.9rem; }
 .g-step > :last-child { margin-top: auto; }

@@ -7,6 +7,9 @@ It is built and tested on the [OpenTelemetry Astronomy Shop](https://github.com/
 a 16-service online store with real metrics, traces and logs. **Everything runs for free:** free-tier Gemini
 models, with a local Ollama model as the fallback, and no paid services.
 
+[![Watch the film: a real break, found and fixed](docs/film.jpg)](https://dhrruvmistry.github.io/firstwatch/static/film.mp4)
+
+**[Watch the film](https://dhrruvmistry.github.io/firstwatch/static/film.mp4)** (1 min 40 s): a real break, filmed on the live dashboard.
 **[Open the live replay](https://dhrruvmistry.github.io/firstwatch/)** to see how it works and step through all 50 recorded failures.
 
 <!-- results:start -->

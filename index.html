@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en" data-static="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FirstWatch</title>
+<meta name="description" content="When an online shop breaks, FirstWatch finds out why, writes the fix, and asks a person before changing anything.">
+<script>
+  // set the theme before first paint so night mode never flashes white
+  (() => {
+    const saved = localStorage.getItem("fw-theme");
+    const night = saved ? saved === "night" : matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = night ? "night" : "day";
+  })();
+</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8'/%3E%3Cg stroke='%23fff' stroke-linecap='round'%3E%3Cpath d='M12 7h8' stroke-width='1.5'/%3E%3Cpath d='M8 11.5h16' stroke-width='2.5'/%3E%3Cpath d='M6.500 16h19' stroke-width='3.500'/%3E%3Cpath d='M8 20.500h16' stroke-width='2.500'/%3E%3Cpath d='M12 25h8' stroke-width='1.500'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Martian+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="static/style.css?v=f498b64fba">
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<header class="bar">
+  <a class="mark" href="#/" aria-label="FirstWatch home">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M11 5h10" stroke-width="1.5"/><path d="M6 10.500h20" stroke-width="3"/><path d="M3.500 16h25" stroke-width="4.500"/><path d="M6 21.500h20" stroke-width="3"/><path d="M11 27h10" stroke-width="1.500"/></svg>
+    <span>FirstWatch</span>
+  </a>
+  <nav aria-label="Pages">
+    <a href="#/guide" data-nav="guide">How it works</a>
+    <a href="#/" data-nav="incident">Incident</a>
+    <a href="#/history" data-nav="history">Failures</a>
+    <a href="#/results" data-nav="results">Results</a>
+  </nav>
+  <div class="controls">
+    <span class="shop-state" id="shop-state" aria-live="polite"><i></i><span></span></span>
+    <button class="btn" id="btn-reset" type="button" hidden>Restore the shop</button>
+    <button class="btn" id="btn-break" type="button">Break the shop</button>
+    <button class="btn solid" id="btn-investigate" type="button">Investigate now</button>
+    <button class="theme" id="btn-theme" type="button" aria-label="Switch to night mode"><i aria-hidden="true"></i></button>
+  </div>
+</header>
+<main id="view" tabindex="-1"></main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="static/app.js?v=f498b64fba" type="module"></script>
+</body>
+</html>

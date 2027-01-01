@@ -35,6 +35,9 @@ First full run, 30 and 31 December 2026: 50 scenarios, each scored once.
 - Two scenarios first stopped with no answer when the free AI quota ran out, and were run again the next day.
 <!-- results:end -->
 
+**After the run:** I improved the fixer using those 7 misses, then tried the same 7 again. All 7 were diagnosed and
+fixed. The score above stays as it was, because retrying only the ones that failed isn't a fair test.
+
 ## One incident, start to finish
 
 1. **Break.** A hidden script injects a fault, for example a payment commit that reads the card expiry year wrong.

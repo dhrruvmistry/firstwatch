@@ -396,7 +396,7 @@ async def propose(run_id: str, on_event: Event = _noop) -> Fix:
             _make_branch(fix, files, None, msg)
             fix.status = "proposed"
             fix.pr = _pr_markdown(fix, diag, attempt)
-        elif plan == "code_fix" and diag.get("culprit_commit"):
+        elif diag.get("culprit_commit"):
             on_event("fallback", {"text": f"No verified patch after {MAX_ATTEMPTS} attempts: proposing a rollback instead."})
             rollback()
         else:

@@ -114,20 +114,27 @@ def probe(host: str, port: int) -> TestRun:
     return TestRun(passed=code == 0, output=f"tcp {host}:{port} " + ("reachable" if code == 0 else f"unreachable {out}".strip()))
 
 
+def _address(key: str, env: dict[str, str]) -> tuple[str, int] | None:
+    """The address a setting points at: `host:port` in one value, or a NAME_HOST and NAME_PORT pair."""
+    value = _expand(env.get(key, ""), env)
+    if m := re.fullmatch(r"(?:\w+://)?([\w.-]+):(\d+)/?", value):
+        return m.group(1), int(m.group(2))
+    if m := re.fullmatch(r"(\w+)_(?:HOST|PORT)", key):
+        host, port = (_expand(env.get(f"{m.group(1)}_{part}", ""), env) for part in ("HOST", "PORT"))
+        if re.fullmatch(r"[\w.-]+", host) and port.isdigit():
+            return host, int(port)
+    return None
+
+
 def check_env_patch(old_env: str, new_env: str) -> list[tuple[str, TestRun, TestRun]]:
-    """For every host:port value the patch changes, probe the old and the new address."""
+    """For every address the patch changes, probe the old one and the new one."""
     old, new = _env_values(old_env), _env_values(new_env)
     results = []
     for key, val in new.items():
-        if old.get(key) == val:
+        if old.get(key) == val or not (target := _address(key, new)):
             continue
-        o, n = _expand(old.get(key, ""), old), _expand(val, new)
-        m_new = re.fullmatch(r"(?:\w+://)?([\w.-]+):(\d+)/?", n)
-        if not m_new:
-            continue
-        m_old = re.fullmatch(r"(?:\w+://)?([\w.-]+):(\d+)/?", o)
-        before = probe(m_old.group(1), int(m_old.group(2))) if m_old else TestRun(False, "(no previous address)")
-        results.append((key, before, probe(m_new.group(1), int(m_new.group(2)))))
+        was = _address(key, old)
+        results.append((key, probe(*was) if was else TestRun(False, "(no previous address)"), probe(*target)))
     return results
 
 

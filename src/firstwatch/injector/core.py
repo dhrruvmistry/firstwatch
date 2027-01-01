@@ -166,7 +166,12 @@ def break_app(scenario_id: str) -> dict:
     if f["type"] in ("code_change", "env_change"):
         _apply_edits(f["file"], f["edits"])
         fault_commit = _commit(f["file"], f["message"], f["author"])
-        _deploy(f["deploy"])
+        try:
+            _deploy(f["deploy"])
+        except RuntimeError:  # never leave a half-made fault behind: undo the commit and bring the service back
+            _git("reset", "-q", "--hard", base)
+            _deploy(f["deploy"])
+            raise
     elif f["type"] == "container_stop":
         _run(["docker", "stop", f["container"]])
     elif f["type"] == "sql_migration":
